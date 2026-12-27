@@ -6,19 +6,19 @@ use log::info;
 use crate::aidl_gen::android::hardware::keymaster::HardwareAuthToken::HardwareAuthToken as AidlAuthToken;
 use crate::aidl_gen::android::hardware::keymaster::HardwareAuthenticatorType::HardwareAuthenticatorType;
 use crate::aidl_gen::android::hardware::keymaster::Timestamp::Timestamp;
-use crate::hal::SileadHal;
+use crate::hal::CressylicHal;
 use crate::types::{
     ACQUIRED_WAIT_FINGER_DOWN, SessionMode,
 };
 
 pub struct SessionState {
     pub mode: Mutex<SessionMode>,
-    pub hal: Arc<SileadHal>,
+    pub hal: Arc<CressylicHal>,
     pub last_challenge: Mutex<i64>,
 }
 
 impl SessionState {
-    pub fn new(hal: Arc<SileadHal>) -> Self {
+    pub fn new(hal: Arc<CressylicHal>) -> Self {
         Self {
             mode: Mutex::new(SessionMode::Idle),
             hal,
@@ -80,7 +80,7 @@ impl SessionState {
         }
     }
 
-    pub fn build_auth_hat_from_silead_payload(&self, gid: i32, payload_69: &[u8]) -> AidlAuthToken {
+    pub fn build_auth_hat_from_cressylic_payload(&self, gid: i32, payload_69: &[u8]) -> AidlAuthToken {
         let fallback_challenge = *self.last_challenge.lock().unwrap();
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)

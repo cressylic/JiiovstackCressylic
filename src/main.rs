@@ -25,13 +25,13 @@ fn main() {
 
     info!("Starting Cressylic Fingerprint AIDL HAL (X6885, icon={}px)", touch::FOD_ICON_SIZE_PX);
 
-    let hal = match unsafe { hal::SileadHal::load() } {
+    let hal = match hal::CressylicHal::load() {
         Ok(h) => {
-            info!("Silead HAL loaded");
+            info!("CressylicHal (Jiiov) loaded");
             Arc::new(h)
         }
         Err(e) => {
-            error!("Failed to load Silead HAL: {}", e);
+            error!("Failed to load CressylicHal: {}", e);
             return;
         }
     };
