@@ -559,7 +559,7 @@ impl ISession for CressylicSession {
                 removed_ids.push(fid as i32);
             }
         }
-        if let Some(f) = self.hal.invalidate_authenticator_id { unsafe { f() }; }
+        if let Some(f) = self.hal.invalidate_authenticator_id { unsafe { f(self.hal.fp_dev) }; }
         let new_id = self.hal.get_authenticator_id.map(|f| unsafe { f(self.hal.fp_dev) }).unwrap_or(0) as i64;
         if let Some(cb) = clone_session_callback(&self.callback) {
             if !removed_ids.is_empty() {

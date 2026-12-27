@@ -26,13 +26,13 @@ pub struct CressylicHal {
     pub revoke_challenge: Option<unsafe extern "C" fn(i64) -> i32>,
     pub set_active_group: unsafe extern "C" fn(*mut c_void, i32, *const i8) -> i32,
     pub enroll: unsafe extern "C" fn(*mut c_void, *const u8, i32, i32) -> i32,
-    pub authenticate: unsafe extern "C" fn(u64, i32) -> i32,
-    pub cancel: unsafe extern "C" fn() -> i32,
+    pub authenticate: unsafe extern "C" fn(*mut c_void, u64, i32) -> i32,
+    pub cancel: unsafe extern "C" fn(*mut c_void) -> i32,
     pub enumerate: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     pub remove: Option<unsafe extern "C" fn(*mut c_void, i32, i32) -> i32>,
     pub get_authenticator_id: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
-    pub invalidate_authenticator_id: Option<unsafe extern "C" fn() -> i32>,
-    pub reset_lockout: Option<unsafe extern "C" fn(*const u8) -> i32>,
+    pub invalidate_authenticator_id: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    pub reset_lockout: Option<unsafe extern "C" fn(*mut c_void, *const u8) -> i32>,
     pub on_pointer_down: Option<unsafe extern "C" fn(i32, i32, i32, f32, f32) -> i32>,
     pub on_pointer_up: Option<unsafe extern "C" fn(i32) -> i32>,
     pub on_ui_ready: Option<unsafe extern "C" fn() -> i32>,
@@ -85,10 +85,10 @@ impl CressylicHal {
                 .get::<unsafe extern "C" fn(*mut c_void, *const u8, i32, i32) -> i32>(b"AncEnroll\0")
                 .map_err(|e| format!("dlsym AncEnroll: {e}"))?;
             let authenticate = *anc_lib
-                .get::<unsafe extern "C" fn(u64, i32) -> i32>(b"AncAuthenticate\0")
+                .get::<unsafe extern "C" fn(*mut c_void, u64, i32) -> i32>(b"AncAuthenticate\0")
                 .map_err(|e| format!("dlsym AncAuthenticate: {e}"))?;
             let cancel = *anc_lib
-                .get::<unsafe extern "C" fn() -> i32>(b"AncCancel\0")
+                .get::<unsafe extern "C" fn(*mut c_void) -> i32>(b"AncCancel\0")
                 .map_err(|e| format!("dlsym AncCancel: {e}"))?;
 
             let generate_challenge = anc_lib.get(b"AncGenerateChallenge\0").ok().map(|s| *s);
