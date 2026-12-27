@@ -89,11 +89,22 @@ impl CressylicHal {
             let enable_detect_touch_event =
                 anc_lib.get(b"AncEnableDetectTouchEvent\0").ok().map(|s| *s);
 
-            let rc = (init_device)();
-            if rc != 0 {
-                warn!("cressylic_hal: InitFingerprintDevice returned {rc}");
+            let skip_init = std::process::Command::new("getprop")
+                .arg("persist.vendor.cressylic.fp.skip_init")
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+                .unwrap_or(false);
+
+            if skip_init {
+                warn!("cressylic_hal: skipping InitFingerprintDevice (persist.vendor.cressylic.fp.skip_init=1)");
             } else {
-                info!("cressylic_hal: InitFingerprintDevice ok (0)");
+                let rc = (init_device)();
+                if rc != 0 {
+                    warn!("cressylic_hal: InitFingerprintDevice returned {rc}");
+                } else {
+                    info!("cressylic_hal: InitFingerprintDevice ok (0)");
+                }
             }
 
             Ok(Self {
