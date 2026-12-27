@@ -255,7 +255,7 @@ unsafe extern "C" fn stub_i64(_this: *mut c_void, val: i64) {
     info!("anc_notify: i64 callback val={val}");
 }
 
-static ANC_NOTIFY_VTABLE: AncNotifyVtable = AncNotifyVtable {
+pub static ANC_NOTIFY_VTABLE: AncNotifyVtable = AncNotifyVtable {
     on_challenge_generated: stub_challenge_generated,
     on_challenge_revoked: stub_challenge_revoked,
     on_enrolled: stub_enrolled,
