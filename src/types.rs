@@ -9,6 +9,7 @@ pub const ACQUIRED_WAIT_FINGER_DOWN: i32 = 1001; // Dibuang saat mode DetectInte
 
 #[repr(C, packed)]
 #[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
 pub struct HardwareAuthToken {
     pub version: u8,
     pub challenge: u64,

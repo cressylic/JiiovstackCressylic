@@ -259,3 +259,15 @@ pub fn notify_tran_pointer(
     let param = if down { ((x & 0xffff) << 16) | (y & 0xffff) } else { pointer_id };
     info!("ext_srv: pointer down={} id={} cmd={} param={}", down, pointer_id, cmd, param);
 }
+
+#[allow(dead_code)]
+pub unsafe fn bind_anc_extension(lib: &libloading::Library, fp_dev: *mut std::ffi::c_void) -> i32 {
+    if let Ok(set_cb) = lib.get::<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>(b"AncSetExtensionCallback\0") {
+        let rc = set_cb(fp_dev);
+        log::info!("cressylic_ext: AncSetExtensionCallback({:p}) -> {rc}", fp_dev);
+    }
+    match lib.get::<unsafe extern "C" fn() -> i32>(b"AncRegisterExtensionService\0") {
+        Ok(reg) => reg(),
+        Err(_) => -1,
+    }
+}

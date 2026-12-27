@@ -22,6 +22,7 @@ pub struct CressylicHal {
     pub init_device: unsafe extern "C" fn(*mut c_void) -> i32,
     pub deinit_device: unsafe extern "C" fn() -> i32,
     pub set_notify_cb: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    pub set_extension_cb: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     pub generate_challenge: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
     pub revoke_challenge: Option<unsafe extern "C" fn(i64) -> i32>,
     pub set_active_group: unsafe extern "C" fn(*mut c_void, i32, *const i8) -> i32,
@@ -65,6 +66,9 @@ impl CressylicHal {
             let deinit_device = *anc_lib
                 .get::<unsafe extern "C" fn() -> i32>(b"DeinitFingerprintDevice\0")
                 .map_err(|e| format!("dlsym DeinitFingerprintDevice: {e}"))?;
+            let set_extension_cb = ext_lib.as_ref().and_then(|l| {
+                unsafe { l.get::<unsafe extern "C" fn(*mut c_void) -> i32>(b"AncSetExtensionCallback\0").ok().map(|s| *s) }
+            });
             let set_notify_cb = *anc_lib
                 .get::<unsafe extern "C" fn(*mut c_void, *mut c_void)>(
                     b"AncSetNotifyCallback\0",
@@ -152,6 +156,7 @@ impl CressylicHal {
                 init_device,
                 deinit_device,
                 set_notify_cb,
+                set_extension_cb,
                 generate_challenge,
                 revoke_challenge,
                 set_active_group,

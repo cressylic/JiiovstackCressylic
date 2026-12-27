@@ -311,7 +311,7 @@ impl CressylicFingerprint {
             );
         } else {
             unsafe {
-                (hal.set_notify_cb)(hal.fp_dev, std::ptr::addr_of!(crate::hal::ANC_NOTIFY_VTABLE) as *mut std::ffi::c_void);
+                (hal.set_notify_cb)(hal.fp_dev, std::ptr::addr_of!(crate::hal::ANC_NOTIFY_OBJ) as *mut std::ffi::c_void);
             }
             info!("AncSetNotifyCallback called with fp_dev={:p}", hal.fp_dev);
         }
@@ -438,8 +438,8 @@ impl ISession for CressylicSession {
             challenge: hat.challenge as u64,
             user_id: hat.userId as u64,
             authenticator_id: hat.authenticatorId as u64,
-            authenticator_type: (hat.authenticatorType.0 as u32).to_be(),
-            timestamp: (hat.timestamp.milliSeconds as u64).to_be(),
+            authenticator_type: hat.authenticatorType.0 as u32,
+            timestamp: hat.timestamp.milliSeconds as u64,
             mac: [0u8; 32],
         };
         let len = hat.mac.len().min(32);
@@ -463,6 +463,7 @@ impl ISession for CressylicSession {
                 let _ = cb.onError(crate::aidl_gen::android::hardware::biometrics::fingerprint::Error::Error::HW_UNAVAILABLE, -1);
             }
         } else {
+            if raw_hat.mac.iter().all(|&b| b == 0) && raw_hat.challenge == 0 { warn!("cressylic_udfps: raw_hat zeroed before AncEnroll"); }
             let ret = unsafe { (self.hal.enroll)(self.hal.fp_dev, &raw_hat as *const _ as *const u8, self.user_id as i32, 60) };
             if ret != 0 {
                 warn!("aidl_hal_enroll returned {} (hat_bytes={})", ret, std::mem::size_of_val(&raw_hat));
