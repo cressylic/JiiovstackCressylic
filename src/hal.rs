@@ -61,12 +61,14 @@ impl CressylicHal {
                     b"AncSetNotifyCallback\0",
                 )
                 .map_err(|e| format!("dlsym AncSetNotifyCallback: {e}"))?;
-            let fp_dev = anc_lib
+            let get_fp_dev = anc_lib
                 .get::<unsafe extern "C" fn() -> *mut c_void>(b"GetFingerprintDevice\0")
                 .ok()
+                .map(|s| *s);
+            let mut fp_dev = get_fp_dev
                 .map(|f| f())
                 .unwrap_or(std::ptr::null_mut());
-            info!("cressylic_hal: GetFingerprintDevice -> {:p}", fp_dev);
+            info!("cressylic_hal: GetFingerprintDevice (pre-init) -> {:p}", fp_dev);
             let set_active_group = *anc_lib
                 .get::<unsafe extern "C" fn(i32, *const i8) -> i32>(b"AncSetActiveGroup\0")
                 .map_err(|e| format!("dlsym AncSetActiveGroup: {e}"))?;
@@ -111,6 +113,12 @@ impl CressylicHal {
                     warn!("cressylic_hal: InitFingerprintDevice returned {rc}");
                 } else {
                     info!("cressylic_hal: InitFingerprintDevice ok (0)");
+                }
+                if fp_dev.is_null() {
+                    if let Some(f) = get_fp_dev {
+                        fp_dev = f();
+                        info!("cressylic_hal: GetFingerprintDevice (post-init) -> {:p}", fp_dev);
+                    }
                 }
             }
 

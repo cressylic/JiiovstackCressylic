@@ -388,10 +388,12 @@ impl CressylicSession {
     }
 
     fn apply_active_group(&self) {
-        if let Ok(path) = CString::new("/data/vendor_de/0/fpdata") {
+        let dir = format!("/data/vendor_de/{}/fpdata", self.user_id);
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(path) = CString::new(dir.as_str()) {
             let ret = unsafe { (self.hal.set_active_group)(self.user_id as i32, path.as_ptr() as *const i8) };
             if ret != 0 {
-                warn!("set_active_group(user={}) returned {}", self.user_id, ret);
+                warn!("set_active_group(user={}, path={}) returned {}", self.user_id, dir, ret);
             }
         }
     }
@@ -448,21 +450,12 @@ impl ISession for CressylicSession {
         let mac_nz = hat.mac.iter().filter(|&&b| b != 0).count();
         info!("enroll_hat: user={}, ch={}, type={}, ts={}, mac_len={}, mac_nz={}", self.user_id, raw_challenge, auth_type, ts, len, mac_nz);
         info!("enroll: user_id={}, challenge={}", self.user_id, raw_challenge);
-        let group_dir = CString::new("/data/vendor/fpdump").unwrap();
-        let _ = std::fs::create_dir_all("/data/vendor/fpdump");
-        let grp_rc = unsafe { (self.hal.set_active_group)(self.user_id as i32, group_dir.as_ptr()) };
-        if grp_rc != 0 {
-            warn!("AncSetActiveGroup(user={}, /data/vendor/fpdump) -> {}", self.user_id, grp_rc);
-        }
 
         let ret = unsafe { (self.hal.enroll)(&raw_hat as *const _ as *const u8, self.user_id as i32, 60) };
         if ret != 0 {
             warn!("aidl_hal_enroll returned {} (hat_bytes={})", ret, std::mem::size_of_val(&raw_hat));
             self.state.finish_operation();
             release_hbm_now(&self.hal);
-        }
-        if ret != 0 {
-            warn!("aidl_hal_enroll returned {}", ret);
         }
         Ok(BnCancellationSignal::new_binder(CressylicCancellationSignal {
             state: self.state.clone(),
