@@ -455,11 +455,23 @@ impl ISession for CressylicSession {
         info!("enroll_hat: user={}, ch={}, type={}, ts={}, mac_len={}, mac_nz={}", self.user_id, raw_challenge, auth_type, ts, len, mac_nz);
         info!("enroll: user_id={}, challenge={}", self.user_id, raw_challenge);
 
-        let ret = unsafe { (self.hal.enroll)(&raw_hat as *const _ as *const u8, self.user_id as i32, 60) };
-        if ret != 0 {
-            warn!("aidl_hal_enroll returned {} (hat_bytes={})", ret, std::mem::size_of_val(&raw_hat));
+        if self.hal.fp_dev.is_null() {
+            warn!("aidl_hal_enroll skipped: fp_dev is null (user_id={})", self.user_id);
             self.state.finish_operation();
             release_hbm_now(&self.hal);
+            if let Some(cb) = clone_session_callback(&self.callback) {
+                let _ = cb.onError(aidl_gen::aidl::android::hardware::biometrics::common::Error::HW_UNAVAILABLE, -1);
+            }
+        } else {
+            let ret = unsafe { (self.hal.enroll)(&raw_hat as *const _ as *const u8, self.user_id as i32, 60) };
+            if ret != 0 {
+                warn!("aidl_hal_enroll returned {} (hat_bytes={})", ret, std::mem::size_of_val(&raw_hat));
+                self.state.finish_operation();
+                release_hbm_now(&self.hal);
+                if let Some(cb) = clone_session_callback(&self.callback) {
+                    let _ = cb.onError(aidl_gen::aidl::android::hardware::biometrics::common::Error::UNABLE_TO_PROCESS, ret);
+                }
+            }
         }
         Ok(BnCancellationSignal::new_binder(CressylicCancellationSignal {
             state: self.state.clone(),
@@ -580,7 +592,7 @@ impl ISession for CressylicSession {
             crate::ext::notify_tran_pointer(&mut g, true, pointer_id, x, y);
         }
         if let Some(f) = self.hal.on_pointer_down {
-            let ret = unsafe { f(0, 0, 0, 0.0, 0.0) };
+            let ret = unsafe { f(pointer_id, x, y, minor, major) };
             if ret != 0 {
                 warn!("aidl_hal_on_pointer_down returned {}", ret);
             }
@@ -595,7 +607,7 @@ impl ISession for CressylicSession {
             crate::ext::notify_tran_pointer(&mut g, false, pointer_id, 0, 0);
         }
         if let Some(f) = self.hal.on_pointer_up {
-            let ret = unsafe { f(0) };
+            let ret = unsafe { f(pointer_id) };
             if ret != 0 {
                 warn!("aidl_hal_on_pointer_up returned {}", ret);
             }
