@@ -460,7 +460,7 @@ impl ISession for CressylicSession {
             self.state.finish_operation();
             release_hbm_now(&self.hal);
             if let Some(cb) = clone_session_callback(&self.callback) {
-                let _ = cb.onError(aidl_gen::aidl::android::hardware::biometrics::common::Error::HW_UNAVAILABLE, -1);
+                let _ = cb.onError(crate::aidl_gen::android::hardware::biometrics::fingerprint::Error::Error::HW_UNAVAILABLE, -1);
             }
         } else {
             let ret = unsafe { (self.hal.enroll)(&raw_hat as *const _ as *const u8, self.user_id as i32, 60) };
@@ -469,7 +469,7 @@ impl ISession for CressylicSession {
                 self.state.finish_operation();
                 release_hbm_now(&self.hal);
                 if let Some(cb) = clone_session_callback(&self.callback) {
-                    let _ = cb.onError(aidl_gen::aidl::android::hardware::biometrics::common::Error::UNABLE_TO_PROCESS, ret);
+                    let _ = cb.onError(crate::aidl_gen::android::hardware::biometrics::fingerprint::Error::Error::UNABLE_TO_PROCESS, ret);
                 }
             }
         }
