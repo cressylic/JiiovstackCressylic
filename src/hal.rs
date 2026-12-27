@@ -124,6 +124,6 @@ impl CressylicHal {
     }
 
     pub fn release_hbm(&self) {
-        hbm::release_active_hbm();
+        crate::hbm::force_reset();
     }
 }

@@ -94,7 +94,7 @@ fn ensure_notify_worker() -> &'static mpsc::Sender<NotifyEvent> {
                         NotifyEvent::Acquired(info_code, vendor) => {
                             let _ = cb.onAcquired(AcquiredInfo(info_code), vendor);
                         }
-                        NotifyEvent::EnrollProgress(fid, rem) => {
+                        NotifyEvent::EnrollProgress(fid as i32, rem as i32) => {
                             if rem == 0 {
                                 ENROLL_COMPLETED.store(true, std::sync::atomic::Ordering::SeqCst);
                                 AUTH_DONE.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -135,9 +135,9 @@ unsafe extern "C" fn cressylic_notify_cb(msg: *const crate::hal::CressylicNotify
     let w1 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg1)) };
     let w2 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg2)) };
     let data = msg as *const c_void;
-    let w3 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg3)) };
-    let w4 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg4)) };
-    let w5 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg5)) };
+    let w3: i64 = 0;
+    let w4: i64 = 0;
+    let w5: i64 = 0;
     info!("cressylic_notify_cb: msg_type={} ({:#x}), w0={} ({:#x}), w1={} ({:#x}), w2={}, w3={}, w4={}, w5={}, ptr={:#x}", msg_type, msg_type, w0, w0, w1, w1, w2, w3, w4, w5, addr);
 
     let tx = ensure_notify_worker();
@@ -218,14 +218,14 @@ unsafe extern "C" fn cressylic_notify_cb(msg: *const crate::hal::CressylicNotify
                     state.finish_operation();
                 }
             }
-            let _ = tx.send(NotifyEvent::EnrollProgress(fid, rem));
+            let _ = tx.send(NotifyEvent::EnrollProgress(fid as i32, rem as i32));
         }
         4 => {
             let fid = w0;
             let _ = tx.send(NotifyEvent::Removed(fid));
         }
         5 => {
-            let fid = if w0 != 0 { w0 } else { w2 };
+            let fid = if w0 != 0 { w0 } else { w2 as i32 };
             let gid = 0i32;
             if let Some(state) = ACTIVE_STATE.get() {
                 state.finish_auth();
@@ -300,10 +300,6 @@ impl CressylicFingerprint {
         unsafe {
             let ret = (hal.set_notify_cb)(Some(cressylic_notify_cb));
             info!("AncSetNotifyCallback -> {}", ret);
-            if let Some(ci) = hal.cust_init {
-                let cret = ci();
-                info!("InitFingerprintDevice -> {}", cret);
-            }
         }
         Self { hal, session_state }
     }
@@ -379,7 +375,7 @@ impl CressylicSession {
 
     fn apply_active_group(&self) {
         if let Ok(path) = CString::new("/data/vendor_de/0/fpdata") {
-            let ret = unsafe { (self.hal.set_active_group)(self.user_id as i32, path.as_ptr()) };
+            let ret = unsafe { (self.hal.set_active_group)(self.user_id as i32, path.as_ptr() as *const i8) };
             if ret != 0 {
                 warn!("set_active_group(user={}) returned {}", self.user_id, ret);
             }
@@ -392,7 +388,7 @@ impl Interface for CressylicSession {}
 impl ISession for CressylicSession {
     fn generateChallenge(&self) -> BinderResult<()> {
         self.sync_active_callback();
-        let challenge = unsafe { (self.hal.gen_challenge)() } as i64;
+        let challenge = unsafe { self.hal.generate_challenge.map(|f| unsafe { f() }).unwrap_or(0) } as i64;
         info!("generateChallenge: ret={}", challenge);
         if challenge != 0 {
             if let Some(cb) = clone_session_callback(&self.callback) {
@@ -403,7 +399,7 @@ impl ISession for CressylicSession {
     }
 
     fn revokeChallenge(&self, challenge: i64) -> BinderResult<()> {
-        unsafe { (self.hal.revoke_challenge)(challenge as u64) };
+        if let Some(f) = self.hal.revoke_challenge { unsafe { f(challenge) }; }
         if let Some(cb) = clone_session_callback(&self.callback) {
             let _ = cb.onChallengeRevoked(challenge);
         }
@@ -438,7 +434,7 @@ impl ISession for CressylicSession {
         let mac_nz = hat.mac.iter().filter(|&&b| b != 0).count();
         info!("enroll_hat: user={}, ch={}, type={}, ts={}, mac_len={}, mac_nz={}", self.user_id, raw_challenge, auth_type, ts, len, mac_nz);
         info!("enroll: user_id={}, challenge={}", self.user_id, raw_challenge);
-        let ret = unsafe { (self.hal.enroll)(&raw_hat, self.user_id, 60) };
+        let ret = unsafe { (self.hal.enroll)(&raw_hat as *const _ as *const u8, self.user_id as i32, 60) };
         if ret != 0 {
             warn!("aidl_hal_enroll returned {}", ret);
         }
@@ -471,12 +467,12 @@ impl ISession for CressylicSession {
     fn enumerateEnrollments(&self) -> BinderResult<()> {
         self.sync_active_callback();
         self.apply_active_group();
-        let rc = unsafe { (self.hal.enumerate)() };
+        let rc = unsafe { self.hal.enumerate.map(|f| unsafe { f() }).unwrap_or(-1) };
         info!("enumerateEnrollments: hal.enumerate() -> {}", rc);
         for fid in 0u32..=32 {
-            let rc0 = unsafe { (self.hal.remove)(0, fid) };
+            let rc0 = unsafe { self.hal.remove.map(|f| unsafe { f(0, fid as i32) }).unwrap_or(-1) };
             let rcu = if self.user_id != 0 {
-                unsafe { (self.hal.remove)(self.user_id, fid) }
+                unsafe { self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1) }
             } else {
                 rc0
             };
@@ -495,7 +491,7 @@ impl ISession for CressylicSession {
         self.sync_active_callback();
         self.apply_active_group();
         for &fid in enrollment_ids {
-            unsafe { (self.hal.remove)(self.user_id, fid as u32) };
+            unsafe { self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1) };
         }
         if let Some(cb) = clone_session_callback(&self.callback) {
             let _ = cb.onEnrollmentsRemoved(enrollment_ids);
@@ -506,7 +502,7 @@ impl ISession for CressylicSession {
 
     fn getAuthenticatorId(&self) -> BinderResult<()> {
         self.sync_active_callback();
-        let id = unsafe { (self.hal.get_auth_id)() } as i64;
+        let id = unsafe { self.hal.get_authenticator_id.map(|f| unsafe { f() }).unwrap_or(0) } as i64;
         if let Some(cb) = clone_session_callback(&self.callback) {
             let _ = cb.onAuthenticatorIdRetrieved(id);
         }
@@ -517,9 +513,9 @@ impl ISession for CressylicSession {
         self.sync_active_callback();
         let mut removed_ids: Vec<i32> = Vec::new();
         for fid in 0u32..=16 {
-            let rc0 = unsafe { (self.hal.remove)(0, fid) };
+            let rc0 = unsafe { self.hal.remove.map(|f| unsafe { f(0, fid as i32) }).unwrap_or(-1) };
             let rcu = if self.user_id != 0 {
-                unsafe { (self.hal.remove)(self.user_id, fid) }
+                unsafe { self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1) }
             } else {
                 rc0
             };
@@ -528,8 +524,8 @@ impl ISession for CressylicSession {
                 removed_ids.push(fid as i32);
             }
         }
-        unsafe { (self.hal.invalid_auth_id)() };
-        let new_id = unsafe { (self.hal.get_auth_id)() } as i64;
+        if let Some(f) = self.hal.invalidate_authenticator_id { unsafe { f() }; }
+        let new_id = unsafe { self.hal.get_authenticator_id.map(|f| unsafe { f() }).unwrap_or(0) } as i64;
         if let Some(cb) = clone_session_callback(&self.callback) {
             if !removed_ids.is_empty() {
                 let _ = cb.onEnrollmentsRemoved(&removed_ids);
@@ -561,7 +557,7 @@ impl ISession for CressylicSession {
             crate::ext::notify_tran_pointer(&mut g, true, pointer_id, x, y);
         }
         if let Some(f) = self.hal.on_pointer_down {
-            let ret = unsafe { f() };
+            let ret = unsafe { f(0, 0, 0, 0.0, 0.0) };
             if ret != 0 {
                 warn!("aidl_hal_on_pointer_down returned {}", ret);
             }
@@ -576,7 +572,7 @@ impl ISession for CressylicSession {
             crate::ext::notify_tran_pointer(&mut g, false, pointer_id, 0, 0);
         }
         if let Some(f) = self.hal.on_pointer_up {
-            let ret = unsafe { f() };
+            let ret = unsafe { f(0) };
             if ret != 0 {
                 warn!("aidl_hal_on_pointer_up returned {}", ret);
             }

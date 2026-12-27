@@ -43,7 +43,7 @@ impl SessionState {
             info!("detect mode,enter authenticate...");
         }
         *mode = SessionMode::Authenticating;
-        unsafe { (self.hal.authenticate)(op_id, gid) }
+        unsafe { (self.hal.authenticate)(op_id, gid as i32) }
     }
 
     pub fn finish_auth(&self) {
