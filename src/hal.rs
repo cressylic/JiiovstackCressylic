@@ -18,9 +18,10 @@ pub struct CressylicNotifyMsg {
 pub struct CressylicHal {
     _anc_lib: Library,
     _ext_lib: Option<Library>,
+    pub fp_dev: *mut c_void,
     pub init_device: unsafe extern "C" fn() -> i32,
     pub deinit_device: unsafe extern "C" fn() -> i32,
-    pub set_notify_cb: unsafe extern "C" fn(Option<CressylicNotifyCb>) -> i32,
+    pub set_notify_cb: unsafe extern "C" fn(*mut c_void, Option<CressylicNotifyCb>),
     pub generate_challenge: Option<unsafe extern "C" fn() -> i64>,
     pub revoke_challenge: Option<unsafe extern "C" fn(i64) -> i32>,
     pub set_active_group: unsafe extern "C" fn(i32, *const i8) -> i32,
@@ -56,10 +57,16 @@ impl CressylicHal {
                 .get::<unsafe extern "C" fn() -> i32>(b"DeinitFingerprintDevice\0")
                 .map_err(|e| format!("dlsym DeinitFingerprintDevice: {e}"))?;
             let set_notify_cb = *anc_lib
-                .get::<unsafe extern "C" fn(Option<CressylicNotifyCb>) -> i32>(
+                .get::<unsafe extern "C" fn(*mut c_void, Option<CressylicNotifyCb>)>(
                     b"AncSetNotifyCallback\0",
                 )
                 .map_err(|e| format!("dlsym AncSetNotifyCallback: {e}"))?;
+            let fp_dev = anc_lib
+                .get::<unsafe extern "C" fn() -> *mut c_void>(b"GetFingerprintDevice\0")
+                .ok()
+                .map(|f| f())
+                .unwrap_or(std::ptr::null_mut());
+            info!("cressylic_hal: GetFingerprintDevice -> {:p}", fp_dev);
             let set_active_group = *anc_lib
                 .get::<unsafe extern "C" fn(i32, *const i8) -> i32>(b"AncSetActiveGroup\0")
                 .map_err(|e| format!("dlsym AncSetActiveGroup: {e}"))?;
@@ -110,6 +117,7 @@ impl CressylicHal {
             Ok(Self {
                 _anc_lib: anc_lib,
                 _ext_lib: ext_lib,
+                fp_dev,
                 init_device,
                 deinit_device,
                 set_notify_cb,
@@ -137,3 +145,6 @@ impl CressylicHal {
         crate::hbm::force_reset();
     }
 }
+
+unsafe impl Send for CressylicHal {}
+unsafe impl Sync for CressylicHal {}

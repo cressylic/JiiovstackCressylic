@@ -297,9 +297,23 @@ impl CressylicFingerprint {
         let _ = ACTIVE_STATE.set(session_state.clone());
         let _ = ACTIVE_HAL.set(hal.clone());
         let _ = ACTIVE_CALLBACK.set(Mutex::new(None));
-        unsafe {
-            let ret = (hal.set_notify_cb)(Some(cressylic_notify_cb));
-            info!("AncSetNotifyCallback -> {}", ret);
+        let skip_notify = std::process::Command::new("getprop")
+            .arg("persist.vendor.cressylic.fp.skip_notify")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+            .unwrap_or(false);
+        if skip_notify || hal.fp_dev.is_null() {
+            log::warn!(
+                "cressylic_service: skipping AncSetNotifyCallback (skip_notify={}, fp_dev={:p})",
+                skip_notify,
+                hal.fp_dev
+            );
+        } else {
+            unsafe {
+                (hal.set_notify_cb)(hal.fp_dev, Some(cressylic_notify_cb));
+            }
+            info!("AncSetNotifyCallback called with fp_dev={:p}", hal.fp_dev);
         }
         Self { hal, session_state }
     }
