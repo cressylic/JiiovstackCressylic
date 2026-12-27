@@ -537,7 +537,7 @@ impl ISession for CressylicSession {
 
     fn getAuthenticatorId(&self) -> BinderResult<()> {
         self.sync_active_callback();
-        let id = self.hal.get_authenticator_id.map(|f| unsafe { f() }).unwrap_or(0) as i64;
+        let id = self.hal.get_authenticator_id.map(|f| unsafe { f(self.hal.fp_dev) }).unwrap_or(0) as i64;
         if let Some(cb) = clone_session_callback(&self.callback) {
             let _ = cb.onAuthenticatorIdRetrieved(id);
         }
@@ -560,7 +560,7 @@ impl ISession for CressylicSession {
             }
         }
         if let Some(f) = self.hal.invalidate_authenticator_id { unsafe { f() }; }
-        let new_id = self.hal.get_authenticator_id.map(|f| unsafe { f() }).unwrap_or(0) as i64;
+        let new_id = self.hal.get_authenticator_id.map(|f| unsafe { f(self.hal.fp_dev) }).unwrap_or(0) as i64;
         if let Some(cb) = clone_session_callback(&self.callback) {
             if !removed_ids.is_empty() {
                 let _ = cb.onEnrollmentsRemoved(&removed_ids);

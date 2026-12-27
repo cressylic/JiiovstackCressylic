@@ -30,7 +30,7 @@ pub struct CressylicHal {
     pub cancel: unsafe extern "C" fn() -> i32,
     pub enumerate: Option<unsafe extern "C" fn() -> i32>,
     pub remove: Option<unsafe extern "C" fn(i32, i32) -> i32>,
-    pub get_authenticator_id: Option<unsafe extern "C" fn() -> u64>,
+    pub get_authenticator_id: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
     pub invalidate_authenticator_id: Option<unsafe extern "C" fn() -> i32>,
     pub reset_lockout: Option<unsafe extern "C" fn(*const u8) -> i32>,
     pub on_pointer_down: Option<unsafe extern "C" fn(i32, i32, i32, f32, f32) -> i32>,
