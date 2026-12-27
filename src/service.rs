@@ -1,11 +1,13 @@
-fn release_hbm_now(hal: &crate::hal::SileadHal) {
-    if let Some(r_fn) = hal.cust_restore_hbm {
-        let rc = unsafe { r_fn() };
-        info!("release_hbm_now: silfp_cust_restore_hbm() -> {}", rc);
-    }
-    if let Some(hbm_fn) = hal.cust_set_hbm_mode {
+fn release_hbm_now(hal: &crate::hal::CressylicHal) {
+    hal.release_hbm();
+    if let Some(hbm_fn) = hal.enable_detect_hbm_event {
         let rc = unsafe { hbm_fn(0) };
-        info!("release_hbm_now: silfp_cust_set_hbm_mode(0) -> {}", rc);
+        info!("release_hbm_now: AncEnableDetectHbmEvent(0) -> {}", rc);
+    }
+}
+    if let Some(hbm_fn) = hal.enable_detect_hbm_event {
+        let rc = unsafe { hbm_fn(0) };
+        info!("release_hbm_now: AncEnableDetectHbmEvent(0) -> {}", rc);
     }
     crate::hbm::force_reset();
 }
@@ -35,7 +37,7 @@ use crate::aidl_gen::android::hardware::biometrics::fingerprint::SensorLocation:
 use crate::aidl_gen::android::hardware::biometrics::fingerprint::SensorProps::SensorProps;
 use crate::aidl_gen::android::hardware::keymaster::HardwareAuthToken::HardwareAuthToken as AidlAuthToken;
 
-use crate::hal::SileadHal;
+use crate::hal::CressylicHal;
 use crate::session::SessionState;
 use crate::touch::{FOD_CENTER_X_PX, FOD_CENTER_Y_PX, FOD_RADIUS_PX};
 use crate::types::{HardwareAuthToken, SessionMode};
@@ -44,7 +46,7 @@ type BinderResult<T> = std::result::Result<T, Status>;
 
 static ENROLL_COMPLETED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LAST_SYNTH_FID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-static ACTIVE_HAL: std::sync::OnceLock<Arc<crate::hal::SileadHal>> = std::sync::OnceLock::new();
+static ACTIVE_HAL: std::sync::OnceLock<Arc<crate::hal::CressylicHal>> = std::sync::OnceLock::new();
 static ACTIVE_STATE: OnceLock<Arc<SessionState>> = OnceLock::new();
 static ACTIVE_CALLBACK: OnceLock<Mutex<Option<Strong<dyn ISessionCallback>>>> = OnceLock::new();
 
@@ -83,7 +85,7 @@ fn ensure_notify_worker() -> &'static mpsc::Sender<NotifyEvent> {
     NOTIFY_TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<NotifyEvent>();
         std::thread::Builder::new()
-            .name("silead_cb_worker".into())
+            .name("cressylic_cb_worker".into())
             .spawn(move || {
                 while let Ok(ev) = rx.recv() {
                     let Some(cb) = clone_active_callback() else {
@@ -122,15 +124,15 @@ fn ensure_notify_worker() -> &'static mpsc::Sender<NotifyEvent> {
                     }
                 }
             })
-            .expect("spawn silead_cb_worker");
+            .expect("spawn cressylic_cb_worker");
         tx
     })
 }
 
-unsafe extern "C" fn silead_notify_cb(msg: *const crate::hal::SilfpNotifyMsg) {
+unsafe extern "C" fn cressylic_notify_cb(msg: *const crate::hal::CressylicNotifyMsg) {
     let addr = msg as usize;
     if addr < 0x10000 || (addr % std::mem::align_of::<i32>()) != 0 {
-        warn!("silead_notify_cb: bad msg ptr={:#x}", addr);
+        warn!("cressylic_notify_cb: bad msg ptr={:#x}", addr);
         return;
     }
     let msg_type = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).msg_type)) };
@@ -141,14 +143,14 @@ unsafe extern "C" fn silead_notify_cb(msg: *const crate::hal::SilfpNotifyMsg) {
     let w3 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg3)) };
     let w4 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg4)) };
     let w5 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg5)) };
-    info!("silead_notify_cb: msg_type={} ({:#x}), w0={} ({:#x}), w1={} ({:#x}), w2={}, w3={}, w4={}, w5={}, ptr={:#x}", msg_type, msg_type, w0, w0, w1, w1, w2, w3, w4, w5, addr);
+    info!("cressylic_notify_cb: msg_type={} ({:#x}), w0={} ({:#x}), w1={} ({:#x}), w2={}, w3={}, w4={}, w5={}, ptr={:#x}", msg_type, msg_type, w0, w0, w1, w1, w2, w3, w4, w5, addr);
 
     let tx = ensure_notify_worker();
     match msg_type {
         1 => {
             if w0 >= 1000 {
                 let vcode = w0 - 1000;
-                info!("silead_notify_cb: acquired vendor w0={} (vcode={})", w0, vcode);
+                info!("cressylic_notify_cb: acquired vendor w0={} (vcode={})", w0, vcode);
                 let _ = tx.send(NotifyEvent::Acquired(6, vcode)); // 6 = ACQUIRED_VENDOR
             } else {
                 if !ENROLL_COMPLETED.load(std::sync::atomic::Ordering::SeqCst) {
@@ -181,7 +183,7 @@ unsafe extern "C" fn silead_notify_cb(msg: *const crate::hal::SilfpNotifyMsg) {
                         LAST_SYNTH_FID.store(synth_fid, std::sync::atomic::Ordering::SeqCst);
                     }
                     warn!(
-                        "silead_notify_cb: msg_type=3 w0=0 -> synthetic progress fid={} rem={}",
+                        "cressylic_notify_cb: msg_type=3 w0=0 -> synthetic progress fid={} rem={}",
                         synth_fid, w1
                     );
                     let _ = tx.send(NotifyEvent::EnrollProgress(synth_fid, w1));
@@ -197,14 +199,14 @@ unsafe extern "C" fn silead_notify_cb(msg: *const crate::hal::SilfpNotifyMsg) {
                         state.finish_operation();
                     }
                     warn!(
-                        "silead_notify_cb: msg_type=3 w0=0 w1=0 -> finish fid={} rem=0",
+                        "cressylic_notify_cb: msg_type=3 w0=0 w1=0 -> finish fid={} rem=0",
                         synth_fid
                     );
                     let _ = tx.send(NotifyEvent::EnrollProgress(synth_fid, 0));
                     return;
                 }
                 warn!(
-                    "silead_notify_cb: msg_type=3 non-progress w0={} w1={} w2={}",
+                    "cressylic_notify_cb: msg_type=3 non-progress w0={} w1={} w2={}",
                     w0, w1, w2
                 );
                 if !ENROLL_COMPLETED.load(std::sync::atomic::Ordering::SeqCst) {
@@ -235,7 +237,7 @@ unsafe extern "C" fn silead_notify_cb(msg: *const crate::hal::SilfpNotifyMsg) {
                 if fid != 0 {
                     let base = data as *const u8;
                     let payload_69 = std::slice::from_raw_parts(base.add(0x0c), 69);
-                    let hat = state.build_auth_hat_from_silead_payload(gid, payload_69);
+                    let hat = state.build_auth_hat_from_cressylic_payload(gid, payload_69);
                     let _ = tx.send(NotifyEvent::AuthSucceeded(fid, hat));
                 } else {
                     let _ = tx.send(NotifyEvent::AuthFailed);
@@ -244,7 +246,7 @@ unsafe extern "C" fn silead_notify_cb(msg: *const crate::hal::SilfpNotifyMsg) {
         }
         7 => {
             let ch = ((w1 as u32 as u64) << 32) | (w0 as u32 as u64);
-            info!("silead_notify_cb: challenge notice w0={}, w1={}, w2={}, ch={}", w0, w1, w2, ch);
+            info!("cressylic_notify_cb: challenge notice w0={}, w1={}, w2={}, ch={}", w0, w1, w2, ch);
             if let Some(slot) = ACTIVE_CALLBACK.get() {
                 if let Ok(guard) = slot.lock() {
                     if let Some(ref cb) = *guard {
@@ -254,10 +256,10 @@ unsafe extern "C" fn silead_notify_cb(msg: *const crate::hal::SilfpNotifyMsg) {
             }
         }
         -1 => {
-            warn!("silead_notify_cb: status/err -1 w0={}, w1={}, w2={}", w0, w1, w2);
+            warn!("cressylic_notify_cb: status/err -1 w0={}, w1={}, w2={}", w0, w1, w2);
         }
         _ => {
-            warn!("silead_notify_cb: unhandled msg_type={}", msg_type);
+            warn!("cressylic_notify_cb: unhandled msg_type={}", msg_type);
         }
     }
 }
@@ -291,21 +293,21 @@ impl ICancellationSignal for CressylicCancellationSignal {
 }
 
 pub struct CressylicFingerprint {
-    hal: Arc<SileadHal>,
+    hal: Arc<CressylicHal>,
     session_state: Arc<SessionState>,
 }
 
 impl CressylicFingerprint {
-    pub fn new(hal: Arc<SileadHal>, session_state: Arc<SessionState>) -> Self {
+    pub fn new(hal: Arc<CressylicHal>, session_state: Arc<SessionState>) -> Self {
         let _ = ACTIVE_STATE.set(session_state.clone());
         let _ = ACTIVE_HAL.set(hal.clone());
         let _ = ACTIVE_CALLBACK.set(Mutex::new(None));
         unsafe {
-            let ret = (hal.set_notify)(Some(silead_notify_cb));
-            info!("silfp_finger_set_notify_callback -> {}", ret);
+            let ret = (hal.set_notify_cb)(Some(cressylic_notify_cb));
+            info!("AncSetNotifyCallback -> {}", ret);
             if let Some(ci) = hal.cust_init {
                 let cret = ci();
-                info!("silfp_finger_cust_init -> {}", cret);
+                info!("InitFingerprintDevice -> {}", cret);
             }
         }
         Self { hal, session_state }
@@ -362,7 +364,7 @@ impl IFingerprint for CressylicFingerprint {
 }
 
 pub struct CressylicSession {
-    hal: Arc<SileadHal>,
+    hal: Arc<CressylicHal>,
     state: Arc<SessionState>,
     callback: Mutex<Option<Strong<dyn ISessionCallback>>>,
     ext_session: Mutex<Option<crate::ext::ExSessionV2Handle>>,
@@ -597,14 +599,14 @@ impl ISession for CressylicSession {
             }
         }
         if AUTH_DONE.load(std::sync::atomic::Ordering::SeqCst) {
-            info!("onUiReady: skip cust_set_hbm_mode(1) after auth done");
-        } else if let Some(hbm_fn) = self.hal.cust_set_hbm_mode {
+            info!("onUiReady: skip AncEnableDetectHbmEvent(1) after auth done");
+        } else if let Some(hbm_fn) = self.hal.enable_detect_hbm_event {
             let rc = unsafe { hbm_fn(1) };
-            info!("silfp_cust_set_hbm_mode(1) -> {}", rc);
+            info!("AncEnableDetectHbmEvent(1) -> {}", rc);
         }
-        if let Some(f) = self.hal.cust_notify_ui_ready {
-            unsafe { f() };
-            info!("silfp_cust_notify_ui_ready called");
+        if let Some(f) = self.hal.on_ui_ready {
+            let rc = unsafe { f() };
+            info!("AncOnUiReady() -> {}", rc);
         }
         info!("onUiReady");
         Ok(())
@@ -670,7 +672,7 @@ impl ISession for CressylicSession {
     }
 }
 
-pub fn build_service(hal: Arc<SileadHal>, session_state: Arc<SessionState>) -> Strong<dyn IFingerprint> {
+pub fn build_service(hal: Arc<CressylicHal>, session_state: Arc<SessionState>) -> Strong<dyn IFingerprint> {
     let svc = CressylicFingerprint::new(hal, session_state);
     BnFingerprint::new_binder(svc)
 }
