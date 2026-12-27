@@ -94,7 +94,7 @@ fn ensure_notify_worker() -> &'static mpsc::Sender<NotifyEvent> {
                         NotifyEvent::Acquired(info_code, vendor) => {
                             let _ = cb.onAcquired(AcquiredInfo(info_code), vendor);
                         }
-                        NotifyEvent::EnrollProgress(fid as i32, rem as i32) => {
+                        NotifyEvent::EnrollProgress(fid, rem) => {
                             if rem == 0 {
                                 ENROLL_COMPLETED.store(true, std::sync::atomic::Ordering::SeqCst);
                                 AUTH_DONE.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -388,7 +388,7 @@ impl Interface for CressylicSession {}
 impl ISession for CressylicSession {
     fn generateChallenge(&self) -> BinderResult<()> {
         self.sync_active_callback();
-        let challenge = unsafe { self.hal.generate_challenge.map(|f| unsafe { f() }).unwrap_or(0) } as i64;
+        let challenge = self.hal.generate_challenge.map(|f| unsafe { f() }).unwrap_or(0) as i64;
         info!("generateChallenge: ret={}", challenge);
         if challenge != 0 {
             if let Some(cb) = clone_session_callback(&self.callback) {
@@ -467,12 +467,12 @@ impl ISession for CressylicSession {
     fn enumerateEnrollments(&self) -> BinderResult<()> {
         self.sync_active_callback();
         self.apply_active_group();
-        let rc = unsafe { self.hal.enumerate.map(|f| unsafe { f() }).unwrap_or(-1) };
+        let rc = self.hal.enumerate.map(|f| unsafe { f() }).unwrap_or(-1);
         info!("enumerateEnrollments: hal.enumerate() -> {}", rc);
         for fid in 0u32..=32 {
-            let rc0 = unsafe { self.hal.remove.map(|f| unsafe { f(0, fid as i32) }).unwrap_or(-1) };
+            let rc0 = self.hal.remove.map(|f| unsafe { f(0, fid as i32) }).unwrap_or(-1);
             let rcu = if self.user_id != 0 {
-                unsafe { self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1) }
+                self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1)
             } else {
                 rc0
             };
@@ -491,7 +491,7 @@ impl ISession for CressylicSession {
         self.sync_active_callback();
         self.apply_active_group();
         for &fid in enrollment_ids {
-            unsafe { self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1) };
+            self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1);
         }
         if let Some(cb) = clone_session_callback(&self.callback) {
             let _ = cb.onEnrollmentsRemoved(enrollment_ids);
@@ -502,7 +502,7 @@ impl ISession for CressylicSession {
 
     fn getAuthenticatorId(&self) -> BinderResult<()> {
         self.sync_active_callback();
-        let id = unsafe { self.hal.get_authenticator_id.map(|f| unsafe { f() }).unwrap_or(0) } as i64;
+        let id = self.hal.get_authenticator_id.map(|f| unsafe { f() }).unwrap_or(0) as i64;
         if let Some(cb) = clone_session_callback(&self.callback) {
             let _ = cb.onAuthenticatorIdRetrieved(id);
         }
@@ -513,9 +513,9 @@ impl ISession for CressylicSession {
         self.sync_active_callback();
         let mut removed_ids: Vec<i32> = Vec::new();
         for fid in 0u32..=16 {
-            let rc0 = unsafe { self.hal.remove.map(|f| unsafe { f(0, fid as i32) }).unwrap_or(-1) };
+            let rc0 = self.hal.remove.map(|f| unsafe { f(0, fid as i32) }).unwrap_or(-1);
             let rcu = if self.user_id != 0 {
-                unsafe { self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1) }
+                self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1)
             } else {
                 rc0
             };
@@ -525,7 +525,7 @@ impl ISession for CressylicSession {
             }
         }
         if let Some(f) = self.hal.invalidate_authenticator_id { unsafe { f() }; }
-        let new_id = unsafe { self.hal.get_authenticator_id.map(|f| unsafe { f() }).unwrap_or(0) } as i64;
+        let new_id = self.hal.get_authenticator_id.map(|f| unsafe { f() }).unwrap_or(0) as i64;
         if let Some(cb) = clone_session_callback(&self.callback) {
             if !removed_ids.is_empty() {
                 let _ = cb.onEnrollmentsRemoved(&removed_ids);
