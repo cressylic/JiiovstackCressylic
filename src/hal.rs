@@ -223,6 +223,7 @@ unsafe impl Sync for AncNotifyObject {}
 
 unsafe extern "C" fn stub_challenge_generated(_this: *mut c_void, ch: u64) {
     info!("anc_notify: on_challenge_generated ch={ch} ({ch:#x})");
+    crate::service::notify_challenge_generated(ch);
 }
 unsafe extern "C" fn stub_challenge_revoked(_this: *mut c_void, ch: u64) {
     info!("anc_notify: on_challenge_revoked ch={ch} ({ch:#x})");

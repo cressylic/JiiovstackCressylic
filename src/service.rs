@@ -702,3 +702,12 @@ pub fn build_service(hal: Arc<CressylicHal>, session_state: Arc<SessionState>) -
     let svc = CressylicFingerprint::new(hal, session_state);
     BnFingerprint::new_binder(svc)
 }
+
+pub fn notify_challenge_generated(ch: u64) {
+    if let Some(cb) = clone_active_callback() {
+        info!("anc_notify -> AIDL onChallengeGenerated({ch})");
+        let _ = cb.onChallengeGenerated(ch as i64);
+    } else {
+        warn!("anc_notify: onChallengeGenerated({ch}) dropped (no active callback)");
+    }
+}
