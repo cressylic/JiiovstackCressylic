@@ -1,0 +1,46 @@
+name: Build Cressylic Fingerprint AIDL
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+
+      - name: Build release binary
+        env:
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang
+          CC_aarch64_linux_android: ${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang
+          AR_aarch64_linux_android: ${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar
+        run: cargo build --release --target aarch64-linux-android
+
+      - name: Package artifact
+        run: |
+          mkdir -p dist
+          cp target/aarch64-linux-android/release/android_hardware_biometrics_fingerprint_service_cressylic dist/android.hardware.biometrics.fingerprint-service.cressylic
+          cp target/aarch64-linux-android/release/android_hardware_biometrics_fingerprint_service_cressylic dist/android.hardware.biometrics.fingerprint-service
+          cp init/fingerprint.cressylic.rc dist/
+          cp vintf/fingerprint.cressylic.xml dist/
+          cp sepolicy/file_contexts dist/
+          cd dist && zip -r ../cressylic-udfps-x6885.zip .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cressylic-udfps-x6885
+          path: cressylic-udfps-x6885.zip

@@ -1,0 +1,26 @@
+service vendor.fingerprint-default /vendor/bin/hw/android.hardware.biometrics.fingerprint-service.cressylic
+    class late_start
+    user system
+    group system input
+    interface aidl android.hardware.biometrics.fingerprint.IFingerprint/default
+
+on post-fs-data
+    mkdir /data/vendor/fingerprint/ 0771 system system
+    mkdir /mnt/vendor/persist/fingerprint 0771 system system
+    mkdir /data/vendor/fpdump/silead 0777 system system
+    chown system system /data/vendor/fpdump/silead
+
+on init
+    chmod 0664 /dev/spidev0.0
+    chown system system /dev/spidev0.0
+    chmod 0664 /dev/silead_stub
+    chown system system /dev/silead_stub
+    chmod 0664 /dev/silead_fp
+    chown system system /dev/silead_fp
+    chmod 0666 /proc/ppm/enabled
+    chmod 0666 /proc/ppm/policy/ut_fix_core_num
+    chmod 0666 /proc/ppm/policy/ut_fix_freq_idx
+
+on post-fs
+    chmod 0777 /mnt/vendor/persist/caliuid.txt
+    chmod 0777 /mnt/vendor/persist/fpcal.dat

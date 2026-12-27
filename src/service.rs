@@ -1,0 +1,676 @@
+fn release_hbm_now(hal: &crate::hal::SileadHal) {
+    if let Some(r_fn) = hal.cust_restore_hbm {
+        let rc = unsafe { r_fn() };
+        info!("release_hbm_now: silfp_cust_restore_hbm() -> {}", rc);
+    }
+    if let Some(hbm_fn) = hal.cust_set_hbm_mode {
+        let rc = unsafe { hbm_fn(0) };
+        info!("release_hbm_now: silfp_cust_set_hbm_mode(0) -> {}", rc);
+    }
+    crate::hbm::force_reset();
+}
+
+use std::ffi::{c_void, CString};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use log::{info, warn};
+use rsbinder::{Interface, Status, Strong};
+
+use crate::aidl_gen::android::hardware::biometrics::common::ICancellationSignal::{
+    BnCancellationSignal, ICancellationSignal,
+};
+use crate::aidl_gen::android::hardware::biometrics::common::OperationContext::OperationContext;
+use crate::aidl_gen::android::hardware::biometrics::common::SensorStrength::SensorStrength;
+use crate::aidl_gen::android::hardware::biometrics::fingerprint::AcquiredInfo::AcquiredInfo;
+use crate::aidl_gen::android::hardware::biometrics::fingerprint::Error::Error as AidlError;
+use crate::aidl_gen::android::hardware::biometrics::fingerprint::FingerprintSensorType::FingerprintSensorType;
+use crate::aidl_gen::android::hardware::biometrics::fingerprint::IFingerprint::{
+    BnFingerprint, IFingerprint,
+};
+use crate::aidl_gen::android::hardware::biometrics::fingerprint::ISession::{
+    BnSession, ISession,
+};
+use crate::aidl_gen::android::hardware::biometrics::fingerprint::ISessionCallback::ISessionCallback;
+use crate::aidl_gen::android::hardware::biometrics::fingerprint::PointerContext::PointerContext;
+use crate::aidl_gen::android::hardware::biometrics::fingerprint::SensorLocation::SensorLocation;
+use crate::aidl_gen::android::hardware::biometrics::fingerprint::SensorProps::SensorProps;
+use crate::aidl_gen::android::hardware::keymaster::HardwareAuthToken::HardwareAuthToken as AidlAuthToken;
+
+use crate::hal::SileadHal;
+use crate::session::SessionState;
+use crate::touch::{FOD_CENTER_X_PX, FOD_CENTER_Y_PX, FOD_RADIUS_PX};
+use crate::types::{HardwareAuthToken, SessionMode};
+
+type BinderResult<T> = std::result::Result<T, Status>;
+
+static ENROLL_COMPLETED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LAST_SYNTH_FID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static ACTIVE_HAL: std::sync::OnceLock<Arc<crate::hal::SileadHal>> = std::sync::OnceLock::new();
+static ACTIVE_STATE: OnceLock<Arc<SessionState>> = OnceLock::new();
+static ACTIVE_CALLBACK: OnceLock<Mutex<Option<Strong<dyn ISessionCallback>>>> = OnceLock::new();
+
+fn clone_active_callback() -> Option<Strong<dyn ISessionCallback>> {
+    let slot = ACTIVE_CALLBACK.get()?;
+    let guard = slot.lock().ok()?;
+    guard.as_ref().cloned()
+}
+
+fn clone_session_callback(cb_lock: &Mutex<Option<Strong<dyn ISessionCallback>>>) -> Option<Strong<dyn ISessionCallback>> {
+    let guard = cb_lock.lock().ok()?;
+    guard.as_ref().cloned()
+}
+
+
+enum NotifyEvent {
+    Error(i8, i32),
+    Acquired(i8, i32),
+    EnrollProgress(i32, i32),
+    Removed(i32),
+    AuthSucceeded(i32, AidlAuthToken),
+    AuthFailed,
+}
+
+static NOTIFY_TX: OnceLock<mpsc::Sender<NotifyEvent>> = OnceLock::new();
+
+static AUTH_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn release_active_hbm() {
+    if let Some(hal) = ACTIVE_HAL.get() {
+        release_hbm_now(hal.as_ref());
+    }
+}
+
+fn ensure_notify_worker() -> &'static mpsc::Sender<NotifyEvent> {
+    NOTIFY_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<NotifyEvent>();
+        std::thread::Builder::new()
+            .name("silead_cb_worker".into())
+            .spawn(move || {
+                while let Ok(ev) = rx.recv() {
+                    let Some(cb) = clone_active_callback() else {
+                        continue;
+                    };
+                    match ev {
+                        NotifyEvent::Error(code, vendor) => {
+                            let _ = cb.onError(AidlError(code), vendor);
+                            release_active_hbm();
+                        }
+                        NotifyEvent::Acquired(info_code, vendor) => {
+                            let _ = cb.onAcquired(AcquiredInfo(info_code), vendor);
+                        }
+                        NotifyEvent::EnrollProgress(fid, rem) => {
+                            if rem == 0 {
+                                ENROLL_COMPLETED.store(true, std::sync::atomic::Ordering::SeqCst);
+                                AUTH_DONE.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
+                            let _ = cb.onEnrollmentProgress(fid, rem);
+                            if rem == 0 {
+                                release_active_hbm();
+                            }
+                        }
+                        NotifyEvent::Removed(fid) => {
+                            let _ = cb.onEnrollmentsRemoved(&[fid]);
+                        }
+                        NotifyEvent::AuthSucceeded(fid, hat) => {
+                            AUTH_DONE.store(true, std::sync::atomic::Ordering::SeqCst);
+                            let _ = cb.onAuthenticationSucceeded(fid, &hat);
+                            release_active_hbm();
+                        }
+                        NotifyEvent::AuthFailed => {
+                            let _ = cb.onAuthenticationFailed();
+                            release_active_hbm();
+                        }
+                    }
+                }
+            })
+            .expect("spawn silead_cb_worker");
+        tx
+    })
+}
+
+unsafe extern "C" fn silead_notify_cb(msg: *const crate::hal::SilfpNotifyMsg) {
+    let addr = msg as usize;
+    if addr < 0x10000 || (addr % std::mem::align_of::<i32>()) != 0 {
+        warn!("silead_notify_cb: bad msg ptr={:#x}", addr);
+        return;
+    }
+    let msg_type = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).msg_type)) };
+    let w0 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg0)) };
+    let w1 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg1)) };
+    let w2 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg2)) };
+    let data = msg as *const c_void;
+    let w3 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg3)) };
+    let w4 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg4)) };
+    let w5 = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*msg).arg5)) };
+    info!("silead_notify_cb: msg_type={} ({:#x}), w0={} ({:#x}), w1={} ({:#x}), w2={}, w3={}, w4={}, w5={}, ptr={:#x}", msg_type, msg_type, w0, w0, w1, w1, w2, w3, w4, w5, addr);
+
+    let tx = ensure_notify_worker();
+    match msg_type {
+        1 => {
+            if w0 >= 1000 {
+                let vcode = w0 - 1000;
+                info!("silead_notify_cb: acquired vendor w0={} (vcode={})", w0, vcode);
+                let _ = tx.send(NotifyEvent::Acquired(6, vcode)); // 6 = ACQUIRED_VENDOR
+            } else {
+                if !ENROLL_COMPLETED.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = tx.send(NotifyEvent::Acquired(w0 as i8, w1));
+                }
+            }
+        }
+        2 => {
+            if let Some(state) = ACTIVE_STATE.get() {
+                if !state.handle_acquired(w0, w1) {
+                    return;
+                }
+            }
+            let _ = tx.send(NotifyEvent::Acquired(w0 as i8, w1));
+        }
+        3 => {
+            let fid = w0;
+            let rem = w2;
+            if fid <= 0 {
+                if !ENROLL_COMPLETED.load(std::sync::atomic::Ordering::SeqCst)
+                    && w2 == 0
+                    && (1..=30).contains(&w1)
+                {
+                    let mut synth_fid = LAST_SYNTH_FID.load(std::sync::atomic::Ordering::SeqCst);
+                    if synth_fid <= 0 {
+                        synth_fid = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| (d.as_secs() as i32).abs().max(1))
+                            .unwrap_or(1);
+                        LAST_SYNTH_FID.store(synth_fid, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    warn!(
+                        "silead_notify_cb: msg_type=3 w0=0 -> synthetic progress fid={} rem={}",
+                        synth_fid, w1
+                    );
+                    let _ = tx.send(NotifyEvent::EnrollProgress(synth_fid, w1));
+                    return;
+                }
+                if !ENROLL_COMPLETED.load(std::sync::atomic::Ordering::SeqCst)
+                    && w1 == 0
+                    && w2 == 0
+                {
+                    let synth_fid = LAST_SYNTH_FID.load(std::sync::atomic::Ordering::SeqCst).max(1);
+                    ENROLL_COMPLETED.store(true, std::sync::atomic::Ordering::SeqCst);
+                    if let Some(state) = ACTIVE_STATE.get() {
+                        state.finish_operation();
+                    }
+                    warn!(
+                        "silead_notify_cb: msg_type=3 w0=0 w1=0 -> finish fid={} rem=0",
+                        synth_fid
+                    );
+                    let _ = tx.send(NotifyEvent::EnrollProgress(synth_fid, 0));
+                    return;
+                }
+                warn!(
+                    "silead_notify_cb: msg_type=3 non-progress w0={} w1={} w2={}",
+                    w0, w1, w2
+                );
+                if !ENROLL_COMPLETED.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = tx.send(NotifyEvent::Acquired(6, w1));
+                }
+                return;
+            }
+            LAST_SYNTH_FID.store(fid, std::sync::atomic::Ordering::SeqCst);
+            if rem == 0 {
+                if ENROLL_COMPLETED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(state) = ACTIVE_STATE.get() {
+                    state.finish_operation();
+                }
+            }
+            let _ = tx.send(NotifyEvent::EnrollProgress(fid, rem));
+        }
+        4 => {
+            let fid = w0;
+            let _ = tx.send(NotifyEvent::Removed(fid));
+        }
+        5 => {
+            let fid = if w0 != 0 { w0 } else { w2 };
+            let gid = 0i32;
+            if let Some(state) = ACTIVE_STATE.get() {
+                state.finish_auth();
+                if fid != 0 {
+                    let base = data as *const u8;
+                    let payload_69 = std::slice::from_raw_parts(base.add(0x0c), 69);
+                    let hat = state.build_auth_hat_from_silead_payload(gid, payload_69);
+                    let _ = tx.send(NotifyEvent::AuthSucceeded(fid, hat));
+                } else {
+                    let _ = tx.send(NotifyEvent::AuthFailed);
+                }
+            }
+        }
+        7 => {
+            let ch = ((w1 as u32 as u64) << 32) | (w0 as u32 as u64);
+            info!("silead_notify_cb: challenge notice w0={}, w1={}, w2={}, ch={}", w0, w1, w2, ch);
+            if let Some(slot) = ACTIVE_CALLBACK.get() {
+                if let Ok(guard) = slot.lock() {
+                    if let Some(ref cb) = *guard {
+                        let _ = cb.onChallengeGenerated(ch as i64);
+                    }
+                }
+            }
+        }
+        -1 => {
+            warn!("silead_notify_cb: status/err -1 w0={}, w1={}, w2={}", w0, w1, w2);
+        }
+        _ => {
+            warn!("silead_notify_cb: unhandled msg_type={}", msg_type);
+        }
+    }
+}
+
+pub struct CressylicCancellationSignal {
+    state: Arc<SessionState>,
+}
+
+impl Interface for CressylicCancellationSignal {}
+
+impl ICancellationSignal for CressylicCancellationSignal {
+    fn cancel(&self) -> BinderResult<()> {
+        if let Some(h) = ACTIVE_HAL.get() {
+            release_hbm_now(h);
+        } else {
+            crate::hbm::force_reset();
+        }
+        let rc = self.state.cancel();
+        if rc != 0 {
+            warn!("cancellation signal: hal cancel returned {}", rc);
+        }
+        if let Some(slot) = ACTIVE_CALLBACK.get() {
+            if let Ok(guard) = slot.lock() {
+                if let Some(cb) = guard.as_ref() {
+                    let _ = cb.onError(AidlError(5), 0);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct CressylicFingerprint {
+    hal: Arc<SileadHal>,
+    session_state: Arc<SessionState>,
+}
+
+impl CressylicFingerprint {
+    pub fn new(hal: Arc<SileadHal>, session_state: Arc<SessionState>) -> Self {
+        let _ = ACTIVE_STATE.set(session_state.clone());
+        let _ = ACTIVE_HAL.set(hal.clone());
+        let _ = ACTIVE_CALLBACK.set(Mutex::new(None));
+        unsafe {
+            let ret = (hal.set_notify)(Some(silead_notify_cb));
+            info!("silfp_finger_set_notify_callback -> {}", ret);
+            if let Some(ci) = hal.cust_init {
+                let cret = ci();
+                info!("silfp_finger_cust_init -> {}", cret);
+            }
+        }
+        Self { hal, session_state }
+    }
+}
+
+impl Interface for CressylicFingerprint {}
+
+impl IFingerprint for CressylicFingerprint {
+    fn getSensorProps(&self) -> BinderResult<Vec<SensorProps>> {
+        let mut loc = SensorLocation::default();
+        loc.sensorLocationX = FOD_CENTER_X_PX;
+        loc.sensorLocationY = FOD_CENTER_Y_PX;
+        loc.sensorRadius = FOD_RADIUS_PX;
+
+        let mut props = SensorProps::default();
+        props.commonProps.sensorId = 5;
+        props.commonProps.sensorStrength = SensorStrength::STRONG;
+        props.commonProps.maxEnrollmentsPerUser = 5;
+        props.sensorType = FingerprintSensorType(crate::types::FP_SENSOR_TYPE_UNDER_DISPLAY_OPTICAL as i8);
+        props.sensorLocations = vec![loc];
+        props.supportsNavigationGestures = false;
+        props.supportsDetectInteraction = true;
+        props.halControlsIllumination = false;
+
+        info!(
+            "getSensorProps: id=5 type=UDFPS_OPTICAL ({},{}) r={}",
+            FOD_CENTER_X_PX, FOD_CENTER_Y_PX, FOD_RADIUS_PX
+        );
+        Ok(vec![props])
+    }
+
+    fn createSession(
+        &self,
+        sensor_id: i32,
+        user_id: i32,
+        cb: &Strong<dyn ISessionCallback>,
+    ) -> BinderResult<Strong<dyn ISession>> {
+        info!("createSession: sensor_id={}, user_id={}", sensor_id, user_id);
+        if let Some(slot) = ACTIVE_CALLBACK.get() {
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(cb.clone());
+            }
+        }
+        let session = CressylicSession {
+            hal: self.hal.clone(),
+            state: self.session_state.clone(),
+            callback: Mutex::new(Some(cb.clone())),
+            ext_session: Mutex::new(None),
+            user_id: user_id as u32,
+        };
+        Ok(BnSession::new_binder(session))
+    }
+}
+
+pub struct CressylicSession {
+    hal: Arc<SileadHal>,
+    state: Arc<SessionState>,
+    callback: Mutex<Option<Strong<dyn ISessionCallback>>>,
+    ext_session: Mutex<Option<crate::ext::ExSessionV2Handle>>,
+    user_id: u32,
+}
+
+impl CressylicSession {
+    fn sync_active_callback(&self) {
+        if let Some(cb) = clone_session_callback(&self.callback) {
+            if let Some(slot) = ACTIVE_CALLBACK.get() {
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = Some(cb);
+                }
+            }
+        }
+    }
+
+    fn apply_active_group(&self) {
+        if let Ok(path) = CString::new("/data/vendor_de/0/fpdata") {
+            let ret = unsafe { (self.hal.set_active_group)(self.user_id as i32, path.as_ptr()) };
+            if ret != 0 {
+                warn!("set_active_group(user={}) returned {}", self.user_id, ret);
+            }
+        }
+    }
+}
+
+impl Interface for CressylicSession {}
+
+impl ISession for CressylicSession {
+    fn generateChallenge(&self) -> BinderResult<()> {
+        self.sync_active_callback();
+        let challenge = unsafe { (self.hal.gen_challenge)() } as i64;
+        info!("generateChallenge: ret={}", challenge);
+        if challenge != 0 {
+            if let Some(cb) = clone_session_callback(&self.callback) {
+                let _ = cb.onChallengeGenerated(challenge);
+            }
+        }
+        Ok(())
+    }
+
+    fn revokeChallenge(&self, challenge: i64) -> BinderResult<()> {
+        unsafe { (self.hal.revoke_challenge)(challenge as u64) };
+        if let Some(cb) = clone_session_callback(&self.callback) {
+            let _ = cb.onChallengeRevoked(challenge);
+        }
+        Ok(())
+    }
+
+    fn enroll(&self, hat: &AidlAuthToken) -> BinderResult<Strong<dyn ICancellationSignal>> {
+        AUTH_DONE.store(false, std::sync::atomic::Ordering::SeqCst);
+        ENROLL_COMPLETED.store(false, std::sync::atomic::Ordering::SeqCst);
+        LAST_SYNTH_FID.store(0, std::sync::atomic::Ordering::SeqCst);
+        self.sync_active_callback();
+        self.apply_active_group();
+
+        let mut raw_hat = HardwareAuthToken {
+            version: 0,
+            challenge: hat.challenge as u64,
+            user_id: hat.userId as u64,
+            authenticator_id: hat.authenticatorId as u64,
+            authenticator_type: (hat.authenticatorType.0 as u32).to_be(),
+            timestamp: (hat.timestamp.milliSeconds as u64).to_be(),
+            mac: [0u8; 32],
+        };
+        let len = hat.mac.len().min(32);
+        raw_hat.mac[..len].copy_from_slice(&hat.mac[..len]);
+
+        if let Ok(mut mode) = self.state.mode.lock() {
+            *mode = SessionMode::Enrolling;
+        }
+        let raw_challenge = raw_hat.challenge;
+        let auth_type = raw_hat.authenticator_type;
+        let ts = raw_hat.timestamp;
+        let mac_nz = hat.mac.iter().filter(|&&b| b != 0).count();
+        info!("enroll_hat: user={}, ch={}, type={}, ts={}, mac_len={}, mac_nz={}", self.user_id, raw_challenge, auth_type, ts, len, mac_nz);
+        info!("enroll: user_id={}, challenge={}", self.user_id, raw_challenge);
+        let ret = unsafe { (self.hal.enroll)(&raw_hat, self.user_id, 60) };
+        if ret != 0 {
+            warn!("aidl_hal_enroll returned {}", ret);
+        }
+        Ok(BnCancellationSignal::new_binder(CressylicCancellationSignal {
+            state: self.state.clone(),
+        }))
+    }
+
+    fn authenticate(&self, operation_id: i64) -> BinderResult<Strong<dyn ICancellationSignal>> {
+        AUTH_DONE.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.sync_active_callback();
+        self.apply_active_group();
+        let ret = self.state.enter_authenticate(operation_id as u64, self.user_id);
+        if ret != 0 {
+            warn!("aidl_hal_authenticate returned {}", ret);
+        }
+        Ok(BnCancellationSignal::new_binder(CressylicCancellationSignal {
+            state: self.state.clone(),
+        }))
+    }
+
+    fn detectInteraction(&self) -> BinderResult<Strong<dyn ICancellationSignal>> {
+        self.sync_active_callback();
+        self.state.enter_detect();
+        Ok(BnCancellationSignal::new_binder(CressylicCancellationSignal {
+            state: self.state.clone(),
+        }))
+    }
+
+    fn enumerateEnrollments(&self) -> BinderResult<()> {
+        self.sync_active_callback();
+        self.apply_active_group();
+        let rc = unsafe { (self.hal.enumerate)() };
+        info!("enumerateEnrollments: hal.enumerate() -> {}", rc);
+        for fid in 0u32..=32 {
+            let rc0 = unsafe { (self.hal.remove)(0, fid) };
+            let rcu = if self.user_id != 0 {
+                unsafe { (self.hal.remove)(self.user_id, fid) }
+            } else {
+                rc0
+            };
+            if rc0 == 0 || rcu == 0 {
+                info!("purge_enum: removed fid={} rc0={} rcu={}", fid, rc0, rcu);
+            }
+        }
+        if let Some(cb) = clone_session_callback(&self.callback) {
+            let _ = cb.onEnrollmentsEnumerated(&[]);
+        }
+        self.state.finish_operation();
+        Ok(())
+    }
+
+    fn removeEnrollments(&self, enrollment_ids: &[i32]) -> BinderResult<()> {
+        self.sync_active_callback();
+        self.apply_active_group();
+        for &fid in enrollment_ids {
+            unsafe { (self.hal.remove)(self.user_id, fid as u32) };
+        }
+        if let Some(cb) = clone_session_callback(&self.callback) {
+            let _ = cb.onEnrollmentsRemoved(enrollment_ids);
+        }
+        self.state.finish_operation();
+        Ok(())
+    }
+
+    fn getAuthenticatorId(&self) -> BinderResult<()> {
+        self.sync_active_callback();
+        let id = unsafe { (self.hal.get_auth_id)() } as i64;
+        if let Some(cb) = clone_session_callback(&self.callback) {
+            let _ = cb.onAuthenticatorIdRetrieved(id);
+        }
+        Ok(())
+    }
+
+    fn invalidateAuthenticatorId(&self) -> BinderResult<()> {
+        self.sync_active_callback();
+        let mut removed_ids: Vec<i32> = Vec::new();
+        for fid in 0u32..=16 {
+            let rc0 = unsafe { (self.hal.remove)(0, fid) };
+            let rcu = if self.user_id != 0 {
+                unsafe { (self.hal.remove)(self.user_id, fid) }
+            } else {
+                rc0
+            };
+            if rc0 == 0 || rcu == 0 {
+                info!("purge_tee: remove fid={} rc0={} rcu={}", fid, rc0, rcu);
+                removed_ids.push(fid as i32);
+            }
+        }
+        unsafe { (self.hal.invalid_auth_id)() };
+        let new_id = unsafe { (self.hal.get_auth_id)() } as i64;
+        if let Some(cb) = clone_session_callback(&self.callback) {
+            if !removed_ids.is_empty() {
+                let _ = cb.onEnrollmentsRemoved(&removed_ids);
+            }
+            let _ = cb.onAuthenticatorIdInvalidated(new_id);
+        }
+        Ok(())
+    }
+
+    fn resetLockout(&self, _hat: &AidlAuthToken) -> BinderResult<()> {
+        self.sync_active_callback();
+        if let Some(cb) = clone_session_callback(&self.callback) {
+            let _ = cb.onLockoutCleared();
+        }
+        Ok(())
+    }
+
+    fn onPointerDown(
+        &self,
+        pointer_id: i32,
+        x: i32,
+        y: i32,
+        minor: f32,
+        major: f32,
+    ) -> BinderResult<()> {
+        self.sync_active_callback();
+        info!("onPointerDown: id={}, x={}, y={}, m={}, M={}", pointer_id, x, y, minor, major);
+        if let Ok(mut g) = self.ext_session.lock() {
+            crate::ext::notify_tran_pointer(&mut g, true, pointer_id, x, y);
+        }
+        if let Some(f) = self.hal.on_pointer_down {
+            let ret = unsafe { f() };
+            if ret != 0 {
+                warn!("aidl_hal_on_pointer_down returned {}", ret);
+            }
+        }
+        Ok(())
+    }
+
+    fn onPointerUp(&self, pointer_id: i32) -> BinderResult<()> {
+        self.sync_active_callback();
+        info!("onPointerUp: id={}", pointer_id);
+        if let Ok(mut g) = self.ext_session.lock() {
+            crate::ext::notify_tran_pointer(&mut g, false, pointer_id, 0, 0);
+        }
+        if let Some(f) = self.hal.on_pointer_up {
+            let ret = unsafe { f() };
+            if ret != 0 {
+                warn!("aidl_hal_on_pointer_up returned {}", ret);
+            }
+        }
+        release_hbm_now(&self.hal);
+        Ok(())
+    }
+
+    fn onUiReady(&self) -> BinderResult<()> {
+        self.sync_active_callback();
+        if let Some(f) = self.hal.on_ui_ready {
+            let ret = unsafe { f() };
+            if ret != 0 {
+                warn!("aidl_hal_on_ui_ready returned {}", ret);
+            }
+        }
+        if AUTH_DONE.load(std::sync::atomic::Ordering::SeqCst) {
+            info!("onUiReady: skip cust_set_hbm_mode(1) after auth done");
+        } else if let Some(hbm_fn) = self.hal.cust_set_hbm_mode {
+            let rc = unsafe { hbm_fn(1) };
+            info!("silfp_cust_set_hbm_mode(1) -> {}", rc);
+        }
+        if let Some(f) = self.hal.cust_notify_ui_ready {
+            unsafe { f() };
+            info!("silfp_cust_notify_ui_ready called");
+        }
+        info!("onUiReady");
+        Ok(())
+    }
+
+    fn authenticateWithContext(
+        &self,
+        operation_id: i64,
+        _context: &OperationContext,
+    ) -> BinderResult<Strong<dyn ICancellationSignal>> {
+        self.authenticate(operation_id)
+    }
+
+    fn enrollWithContext(
+        &self,
+        hat: &AidlAuthToken,
+        _context: &OperationContext,
+    ) -> BinderResult<Strong<dyn ICancellationSignal>> {
+        self.enroll(hat)
+    }
+
+    fn detectInteractionWithContext(
+        &self,
+        _context: &OperationContext,
+    ) -> BinderResult<Strong<dyn ICancellationSignal>> {
+        self.detectInteraction()
+    }
+
+    fn onPointerDownWithContext(&self, context: &PointerContext) -> BinderResult<()> {
+        self.onPointerDown(
+            context.pointerId,
+            context.x as i32,
+            context.y as i32,
+            context.minor,
+            context.major,
+        )
+    }
+
+    fn onPointerUpWithContext(&self, context: &PointerContext) -> BinderResult<()> {
+        self.onPointerUp(context.pointerId)
+    }
+
+    fn onContextChanged(&self, _context: &OperationContext) -> BinderResult<()> {
+        Ok(())
+    }
+
+    fn onPointerCancelWithContext(&self, context: &PointerContext) -> BinderResult<()> {
+        self.onPointerUp(context.pointerId)
+    }
+
+    fn setIgnoreDisplayTouches(&self, _should_ignore: bool) -> BinderResult<()> {
+        Ok(())
+    }
+
+    fn close(&self) -> BinderResult<()> {
+        info!("close: user_id={}", self.user_id);
+        self.state.cancel();
+        if let Some(cb) = clone_session_callback(&self.callback) {
+            release_hbm_now(&self.hal);
+            let _ = cb.onSessionClosed();
+        }
+        Ok(())
+    }
+}
+
+pub fn build_service(hal: Arc<SileadHal>, session_state: Arc<SessionState>) -> Strong<dyn IFingerprint> {
+    let svc = CressylicFingerprint::new(hal, session_state);
+    BnFingerprint::new_binder(svc)
+}
