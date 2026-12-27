@@ -391,7 +391,7 @@ impl CressylicSession {
         let dir = format!("/data/vendor_de/{}/fpdata", self.user_id);
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(path) = CString::new(dir.as_str()) {
-            let ret = unsafe { (self.hal.set_active_group)(self.user_id as i32, path.as_ptr() as *const i8) };
+            let ret = unsafe { (self.hal.set_active_group)(self.hal.fp_dev, self.user_id as i32, path.as_ptr() as *const i8) };
             if ret != 0 {
                 warn!("set_active_group(user={}, path={}) returned {}", self.user_id, dir, ret);
             }
@@ -463,7 +463,7 @@ impl ISession for CressylicSession {
                 let _ = cb.onError(crate::aidl_gen::android::hardware::biometrics::fingerprint::Error::Error::HW_UNAVAILABLE, -1);
             }
         } else {
-            let ret = unsafe { (self.hal.enroll)(&raw_hat as *const _ as *const u8, self.user_id as i32, 60) };
+            let ret = unsafe { (self.hal.enroll)(self.hal.fp_dev, &raw_hat as *const _ as *const u8, self.user_id as i32, 60) };
             if ret != 0 {
                 warn!("aidl_hal_enroll returned {} (hat_bytes={})", ret, std::mem::size_of_val(&raw_hat));
                 self.state.finish_operation();
@@ -502,12 +502,12 @@ impl ISession for CressylicSession {
     fn enumerateEnrollments(&self) -> BinderResult<()> {
         self.sync_active_callback();
         self.apply_active_group();
-        let rc = self.hal.enumerate.map(|f| unsafe { f() }).unwrap_or(-1);
+        let rc = self.hal.enumerate.map(|f| unsafe { f(self.hal.fp_dev) }).unwrap_or(-1);
         info!("enumerateEnrollments: hal.enumerate() -> {}", rc);
         for fid in 0u32..=32 {
-            let rc0 = self.hal.remove.map(|f| unsafe { f(0, fid as i32) }).unwrap_or(-1);
+            let rc0 = self.hal.remove.map(|f| unsafe { f(self.hal.fp_dev, 0, fid as i32) }).unwrap_or(-1);
             let rcu = if self.user_id != 0 {
-                self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1)
+                self.hal.remove.map(|f| unsafe { f(self.hal.fp_dev, self.user_id as i32, fid as i32) }).unwrap_or(-1)
             } else {
                 rc0
             };
@@ -526,7 +526,7 @@ impl ISession for CressylicSession {
         self.sync_active_callback();
         self.apply_active_group();
         for &fid in enrollment_ids {
-            self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1);
+            self.hal.remove.map(|f| unsafe { f(self.hal.fp_dev, self.user_id as i32, fid as i32) }).unwrap_or(-1);
         }
         if let Some(cb) = clone_session_callback(&self.callback) {
             let _ = cb.onEnrollmentsRemoved(enrollment_ids);
@@ -548,9 +548,9 @@ impl ISession for CressylicSession {
         self.sync_active_callback();
         let mut removed_ids: Vec<i32> = Vec::new();
         for fid in 0u32..=16 {
-            let rc0 = self.hal.remove.map(|f| unsafe { f(0, fid as i32) }).unwrap_or(-1);
+            let rc0 = self.hal.remove.map(|f| unsafe { f(self.hal.fp_dev, 0, fid as i32) }).unwrap_or(-1);
             let rcu = if self.user_id != 0 {
-                self.hal.remove.map(|f| unsafe { f(self.user_id as i32, fid as i32) }).unwrap_or(-1)
+                self.hal.remove.map(|f| unsafe { f(self.hal.fp_dev, self.user_id as i32, fid as i32) }).unwrap_or(-1)
             } else {
                 rc0
             };

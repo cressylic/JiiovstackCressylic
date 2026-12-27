@@ -24,12 +24,12 @@ pub struct CressylicHal {
     pub set_notify_cb: unsafe extern "C" fn(*mut c_void, *mut c_void),
     pub generate_challenge: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
     pub revoke_challenge: Option<unsafe extern "C" fn(i64) -> i32>,
-    pub set_active_group: unsafe extern "C" fn(i32, *const i8) -> i32,
-    pub enroll: unsafe extern "C" fn(*const u8, i32, i32) -> i32,
+    pub set_active_group: unsafe extern "C" fn(*mut c_void, i32, *const i8) -> i32,
+    pub enroll: unsafe extern "C" fn(*mut c_void, *const u8, i32, i32) -> i32,
     pub authenticate: unsafe extern "C" fn(u64, i32) -> i32,
     pub cancel: unsafe extern "C" fn() -> i32,
-    pub enumerate: Option<unsafe extern "C" fn() -> i32>,
-    pub remove: Option<unsafe extern "C" fn(i32, i32) -> i32>,
+    pub enumerate: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    pub remove: Option<unsafe extern "C" fn(*mut c_void, i32, i32) -> i32>,
     pub get_authenticator_id: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
     pub invalidate_authenticator_id: Option<unsafe extern "C" fn() -> i32>,
     pub reset_lockout: Option<unsafe extern "C" fn(*const u8) -> i32>,
@@ -79,10 +79,10 @@ impl CressylicHal {
                 .unwrap_or(std::ptr::null_mut());
             info!("cressylic_hal: GetFingerprintDevice (pre-init) -> {:p}", fp_dev);
             let set_active_group = *anc_lib
-                .get::<unsafe extern "C" fn(i32, *const i8) -> i32>(b"AncSetActiveGroup\0")
+                .get::<unsafe extern "C" fn(*mut c_void, i32, *const i8) -> i32>(b"AncSetActiveGroup\0")
                 .map_err(|e| format!("dlsym AncSetActiveGroup: {e}"))?;
             let enroll = *anc_lib
-                .get::<unsafe extern "C" fn(*const u8, i32, i32) -> i32>(b"AncEnroll\0")
+                .get::<unsafe extern "C" fn(*mut c_void, *const u8, i32, i32) -> i32>(b"AncEnroll\0")
                 .map_err(|e| format!("dlsym AncEnroll: {e}"))?;
             let authenticate = *anc_lib
                 .get::<unsafe extern "C" fn(u64, i32) -> i32>(b"AncAuthenticate\0")
