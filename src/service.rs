@@ -311,7 +311,7 @@ impl CressylicFingerprint {
             );
         } else {
             unsafe {
-                (hal.set_notify_cb)(hal.fp_dev, Some(cressylic_notify_cb));
+                (hal.set_notify_cb)(hal.fp_dev, std::ptr::addr_of_mut!(crate::hal::ANC_NOTIFY_OBJ) as *mut std::ffi::c_void);
             }
             info!("AncSetNotifyCallback called with fp_dev={:p}", hal.fp_dev);
         }

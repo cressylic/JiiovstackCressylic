@@ -21,7 +21,7 @@ pub struct CressylicHal {
     pub fp_dev: *mut c_void,
     pub init_device: unsafe extern "C" fn(*mut c_void) -> i32,
     pub deinit_device: unsafe extern "C" fn() -> i32,
-    pub set_notify_cb: unsafe extern "C" fn(*mut c_void, Option<CressylicNotifyCb>),
+    pub set_notify_cb: unsafe extern "C" fn(*mut c_void, *mut c_void),
     pub generate_challenge: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
     pub revoke_challenge: Option<unsafe extern "C" fn(i64) -> i32>,
     pub set_active_group: unsafe extern "C" fn(i32, *const i8) -> i32,
@@ -66,7 +66,7 @@ impl CressylicHal {
                 .get::<unsafe extern "C" fn() -> i32>(b"DeinitFingerprintDevice\0")
                 .map_err(|e| format!("dlsym DeinitFingerprintDevice: {e}"))?;
             let set_notify_cb = *anc_lib
-                .get::<unsafe extern "C" fn(*mut c_void, Option<CressylicNotifyCb>)>(
+                .get::<unsafe extern "C" fn(*mut c_void, *mut c_void)>(
                     b"AncSetNotifyCallback\0",
                 )
                 .map_err(|e| format!("dlsym AncSetNotifyCallback: {e}"))?;
@@ -192,3 +192,88 @@ impl CressylicHal {
         }
     }
 }
+
+#[repr(C)]
+pub struct AncNotifyVtable {
+    pub on_challenge_generated: unsafe extern "C" fn(*mut c_void, u64),
+    pub on_challenge_revoked: unsafe extern "C" fn(*mut c_void, u64),
+    pub on_enrolled: unsafe extern "C" fn(*mut c_void, i32, i32),
+    pub on_authenticated: unsafe extern "C" fn(*mut c_void, i32, *const c_void),
+    pub on_error: unsafe extern "C" fn(*mut c_void, i32, i32),
+    pub on_acquired: unsafe extern "C" fn(*mut c_void, i32, i32),
+    pub on_removed: unsafe extern "C" fn(*mut c_void, *const i32, usize),
+    pub on_enumerate: unsafe extern "C" fn(*mut c_void, *const i32, usize),
+    pub on_lockout_timed: unsafe extern "C" fn(*mut c_void, i64),
+    pub on_lockout_permanent: unsafe extern "C" fn(*mut c_void),
+    pub on_lockout_cleared: unsafe extern "C" fn(*mut c_void),
+    pub on_interaction_detected: unsafe extern "C" fn(*mut c_void),
+    pub on_authenticator_id_retrieved: unsafe extern "C" fn(*mut c_void, i64),
+    pub on_authenticator_id_invalidated: unsafe extern "C" fn(*mut c_void, i64),
+    pub on_reserved_1: unsafe extern "C" fn(*mut c_void),
+    pub on_reserved_2: unsafe extern "C" fn(*mut c_void),
+}
+
+#[repr(C)]
+pub struct AncNotifyObject {
+    pub vtable: *const AncNotifyVtable,
+}
+
+unsafe impl Sync for AncNotifyVtable {}
+unsafe impl Sync for AncNotifyObject {}
+
+unsafe extern "C" fn stub_challenge_generated(_this: *mut c_void, ch: u64) {
+    info!("anc_notify: on_challenge_generated ch={ch} ({ch:#x})");
+}
+unsafe extern "C" fn stub_challenge_revoked(_this: *mut c_void, ch: u64) {
+    info!("anc_notify: on_challenge_revoked ch={ch} ({ch:#x})");
+}
+unsafe extern "C" fn stub_enrolled(_this: *mut c_void, fid: i32, rem: i32) {
+    info!("anc_notify: on_enrolled fid={fid} rem={rem}");
+}
+unsafe extern "C" fn stub_authenticated(_this: *mut c_void, fid: i32, _hat: *const c_void) {
+    info!("anc_notify: on_authenticated fid={fid}");
+}
+unsafe extern "C" fn stub_error(_this: *mut c_void, err: i32, vendor: i32) {
+    warn!("anc_notify: on_error err={err} vendor={vendor}");
+}
+unsafe extern "C" fn stub_acquired(_this: *mut c_void, info_val: i32, vendor: i32) {
+    info!("anc_notify: on_acquired info={info_val} vendor={vendor}");
+}
+unsafe extern "C" fn stub_removed(_this: *mut c_void, _fids: *const i32, count: usize) {
+    info!("anc_notify: on_removed count={count}");
+}
+unsafe extern "C" fn stub_enumerate(_this: *mut c_void, _fids: *const i32, count: usize) {
+    info!("anc_notify: on_enumerate count={count}");
+}
+unsafe extern "C" fn stub_lockout_timed(_this: *mut c_void, dur: i64) {
+    info!("anc_notify: on_lockout_timed dur={dur}");
+}
+unsafe extern "C" fn stub_void(_this: *mut c_void) {
+    info!("anc_notify: void callback");
+}
+unsafe extern "C" fn stub_i64(_this: *mut c_void, val: i64) {
+    info!("anc_notify: i64 callback val={val}");
+}
+
+static ANC_NOTIFY_VTABLE: AncNotifyVtable = AncNotifyVtable {
+    on_challenge_generated: stub_challenge_generated,
+    on_challenge_revoked: stub_challenge_revoked,
+    on_enrolled: stub_enrolled,
+    on_authenticated: stub_authenticated,
+    on_error: stub_error,
+    on_acquired: stub_acquired,
+    on_removed: stub_removed,
+    on_enumerate: stub_enumerate,
+    on_lockout_timed: stub_lockout_timed,
+    on_lockout_permanent: stub_void,
+    on_lockout_cleared: stub_void,
+    on_interaction_detected: stub_void,
+    on_authenticator_id_retrieved: stub_i64,
+    on_authenticator_id_invalidated: stub_i64,
+    on_reserved_1: stub_void,
+    on_reserved_2: stub_void,
+};
+
+pub static mut ANC_NOTIFY_OBJ: AncNotifyObject = AncNotifyObject {
+    vtable: &ANC_NOTIFY_VTABLE,
+};
