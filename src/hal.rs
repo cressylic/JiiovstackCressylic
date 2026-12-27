@@ -135,6 +135,16 @@ impl CressylicHal {
                 }
             }
 
+            if let Some(ref lib) = ext_lib {
+                match lib.get::<unsafe extern "C" fn() -> i32>(b"AncRegisterExtensionService\0") {
+                    Ok(reg) => {
+                        let rc = reg();
+                        info!("cressylic_hal: AncRegisterExtensionService() -> {rc}");
+                    }
+                    Err(e) => warn!("cressylic_hal: dlsym AncRegisterExtensionService failed: {e}"),
+                }
+            }
+
             Ok(Self {
                 _anc_lib: anc_lib,
                 _ext_lib: ext_lib,
@@ -169,3 +179,16 @@ impl CressylicHal {
 
 unsafe impl Send for CressylicHal {}
 unsafe impl Sync for CressylicHal {}
+
+impl CressylicHal {
+    pub fn has_jiiov_hmi() -> bool {
+        unsafe {
+            match Library::new("/vendor/lib64/hw/jiiov.fingerprint.default.so")
+                .or_else(|_| Library::new("/vendor/lib64/jiiov.fingerprint.default.so"))
+            {
+                Ok(lib) => lib.get::<*mut c_void>(b"HMI\0").is_ok(),
+                Err(_) => false,
+            }
+        }
+    }
+}
