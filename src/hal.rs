@@ -19,7 +19,7 @@ pub struct CressylicHal {
     _anc_lib: Library,
     _ext_lib: Option<Library>,
     pub fp_dev: *mut c_void,
-    pub init_device: unsafe extern "C" fn() -> i32,
+    pub init_device: unsafe extern "C" fn(*mut c_void) -> i32,
     pub deinit_device: unsafe extern "C" fn() -> i32,
     pub set_notify_cb: unsafe extern "C" fn(*mut c_void, Option<CressylicNotifyCb>),
     pub generate_challenge: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
@@ -60,7 +60,7 @@ impl CressylicHal {
 
         unsafe {
             let init_device = *anc_lib
-                .get::<unsafe extern "C" fn() -> i32>(b"InitFingerprintDevice\0")
+                .get::<unsafe extern "C" fn(*mut c_void) -> i32>(b"InitFingerprintDevice\0")
                 .map_err(|e| format!("dlsym InitFingerprintDevice: {e}"))?;
             let deinit_device = *anc_lib
                 .get::<unsafe extern "C" fn() -> i32>(b"DeinitFingerprintDevice\0")
@@ -117,7 +117,7 @@ impl CressylicHal {
             if skip_init {
                 warn!("cressylic_hal: skipping InitFingerprintDevice (persist.vendor.cressylic.fp.skip_init=1)");
             } else {
-                let rc = (init_device)();
+                let rc = (init_device)(fp_dev);
                 if rc != 0 {
                     warn!("cressylic_hal: InitFingerprintDevice returned {rc}");
                 } else {
