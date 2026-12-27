@@ -22,7 +22,7 @@ pub struct CressylicHal {
     pub init_device: unsafe extern "C" fn() -> i32,
     pub deinit_device: unsafe extern "C" fn() -> i32,
     pub set_notify_cb: unsafe extern "C" fn(*mut c_void, Option<CressylicNotifyCb>),
-    pub generate_challenge: Option<unsafe extern "C" fn() -> i64>,
+    pub generate_challenge: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
     pub revoke_challenge: Option<unsafe extern "C" fn(i64) -> i32>,
     pub set_active_group: unsafe extern "C" fn(i32, *const i8) -> i32,
     pub enroll: unsafe extern "C" fn(*const u8, i32, i32) -> i32,
