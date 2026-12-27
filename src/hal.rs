@@ -47,7 +47,16 @@ impl CressylicHal {
         let anc_lib = unsafe { Library::new("/vendor/lib64/anc.hal.so") }
             .map_err(|e| format!("dlopen anc.hal.so failed: {e}"))?;
 
-        let ext_lib = unsafe { Library::new("/vendor/lib64/libanc_extension_service.so") }.ok();
+        let ext_lib = match unsafe { Library::new("/vendor/lib64/libanc_extension_service.so") } {
+            Ok(lib) => {
+                info!("cressylic_hal: dlopen libanc_extension_service.so ok");
+                Some(lib)
+            }
+            Err(e) => {
+                warn!("cressylic_hal: dlopen libanc_extension_service.so failed: {e}");
+                None
+            }
+        };
 
         unsafe {
             let init_device = *anc_lib
@@ -114,10 +123,14 @@ impl CressylicHal {
                 } else {
                     info!("cressylic_hal: InitFingerprintDevice ok (0)");
                 }
-                if fp_dev.is_null() {
-                    if let Some(f) = get_fp_dev {
-                        fp_dev = f();
-                        info!("cressylic_hal: GetFingerprintDevice (post-init) -> {:p}", fp_dev);
+                if let Some(f) = get_fp_dev {
+                    let post_dev = f();
+                    info!(
+                        "cressylic_hal: GetFingerprintDevice (post-init) -> {:p} (pre={:p})",
+                        post_dev, fp_dev
+                    );
+                    if !post_dev.is_null() {
+                        fp_dev = post_dev;
                     }
                 }
             }
