@@ -43,7 +43,7 @@ impl SessionState {
             info!("detect mode,enter authenticate...");
         }
         *mode = SessionMode::Authenticating;
-        unsafe { (self.hal.authenticate)(op_id, gid as i32) }
+        unsafe { (self.hal.authenticate)(self.hal.fp_dev, op_id, gid as i32) }
     }
 
     pub fn finish_auth(&self) {
@@ -122,7 +122,7 @@ impl SessionState {
     }
 
     pub fn cancel(&self) -> i32 {
-        let ret = unsafe { (self.hal.cancel)() };
+        let ret = unsafe { (self.hal.cancel)(self.hal.fp_dev) };
         let mut mode = self.mode.lock().unwrap();
         *mode = SessionMode::Idle;
         info!("cancel finish,reset mode.");
