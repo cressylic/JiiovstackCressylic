@@ -6,12 +6,6 @@ fn release_hbm_now(hal: &crate::hal::CressylicHal) {
     }
     crate::hbm::force_reset();
 }
-    if let Some(hbm_fn) = hal.enable_detect_hbm_event {
-        let rc = unsafe { hbm_fn(0) };
-        info!("release_hbm_now: AncEnableDetectHbmEvent(0) -> {}", rc);
-    }
-    crate::hbm::force_reset();
-}
 
 use std::ffi::{c_void, CString};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
