@@ -712,3 +712,19 @@ pub fn notify_challenge_generated(ch: u64) {
         warn!("anc_notify: onChallengeGenerated({ch}) dropped (no active callback)");
     }
 }
+pub fn notify_enrolled(fid: i32, remaining: i32) {
+    if remaining < 0 {
+        warn!("notify_enrolled: ignoring negative remaining={remaining} (fid={fid})");
+        return;
+    }
+    let _ = ensure_notify_worker().send(NotifyEvent::EnrollProgress(fid, remaining));
+}
+
+pub fn notify_error(code: i32, vendor: i32) {
+    let _ = ensure_notify_worker().send(NotifyEvent::Error(code, vendor));
+}
+
+pub fn notify_acquired(info_code: i32, vendor: i32) {
+    let _ = ensure_notify_worker().send(NotifyEvent::Acquired(info_code as i8, vendor));
+}
+

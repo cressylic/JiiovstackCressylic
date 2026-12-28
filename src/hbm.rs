@@ -92,6 +92,7 @@ pub fn set_hbm(enable: bool) {
 pub fn force_reset() {
     HBM_ACTIVE.store(false, Ordering::SeqCst);
     HBM_ZERO_EINVAL.store(false, Ordering::Release);
-    let ok = write_off_candidates(true);
+    let mut ok = write_off_candidates(true);
+    if !ok { ok = write_path(DSI_HBM_NODE, "0", true); }
     info!("hbm: force_reset -> ok={}", ok);
 }

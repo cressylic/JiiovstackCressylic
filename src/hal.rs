@@ -235,15 +235,18 @@ unsafe extern "C" fn stub_challenge_revoked(_this: *mut c_void, ch: u64) {
 }
 unsafe extern "C" fn stub_enrolled(_this: *mut c_void, fid: i32, rem: i32) {
     info!("anc_notify: on_enrolled fid={fid} rem={rem}");
+    crate::service::notify_enrolled(fid, rem);
 }
 unsafe extern "C" fn stub_authenticated(_this: *mut c_void, fid: i32, _hat: *const c_void) {
     info!("anc_notify: on_authenticated fid={fid}");
 }
 unsafe extern "C" fn stub_error(_this: *mut c_void, err: i32, vendor: i32) {
     warn!("anc_notify: on_error err={err} vendor={vendor}");
+    crate::service::notify_error(err, vendor);
 }
 unsafe extern "C" fn stub_acquired(_this: *mut c_void, info_val: i32, vendor: i32) {
     info!("anc_notify: on_acquired info={info_val} vendor={vendor}");
+    crate::service::notify_acquired(info_val, vendor);
 }
 unsafe extern "C" fn stub_removed(_this: *mut c_void, _fids: *const i32, count: usize) {
     info!("anc_notify: on_removed count={count}");
