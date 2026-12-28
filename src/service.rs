@@ -303,7 +303,13 @@ impl CressylicFingerprint {
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
             .unwrap_or(false);
-        if skip_notify || hal.fp_dev.is_null() {
+        let force_notify = std::process::Command::new("getprop")
+            .arg("persist.vendor.cressylic.fp.force_anc_notify")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+            .unwrap_or(false);
+        if skip_notify || !force_notify || hal.fp_dev.is_null() {
             log::warn!(
                 "cressylic_service: skipping AncSetNotifyCallback (skip_notify={}, fp_dev={:p})",
                 skip_notify,
@@ -418,7 +424,22 @@ impl ISession for CressylicSession {
                 .unwrap_or(1)
                 .max(1)
         } else if let Some(f) = self.hal.generate_challenge {
-            unsafe { f(self.hal.fp_dev) }
+            let use_anc = std::process::Command::new("getprop")
+                .arg("persist.vendor.cressylic.fp.use_anc_challenge")
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+                .unwrap_or(false);
+            if use_anc {
+                unsafe { f(self.hal.fp_dev) }
+            } else {
+                warn!("generateChallenge: skipping AncGenerateChallenge (use_anc_challenge!=1), using fallback");
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| (d.as_nanos() as i64) & 0x7fff_ffff_ffff_ffff)
+                    .unwrap_or(1)
+                    .max(1)
+            }
         } else {
             0
         };
