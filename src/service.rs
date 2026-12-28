@@ -721,7 +721,7 @@ pub fn notify_enrolled(fid: i32, remaining: i32) {
 }
 
 pub fn notify_error(code: i32, vendor: i32) {
-    let _ = ensure_notify_worker().send(NotifyEvent::Error(code, vendor));
+    let _ = ensure_notify_worker().send(NotifyEvent::Error(code as i8, vendor));
 }
 
 pub fn notify_acquired(info_code: i32, vendor: i32) {
