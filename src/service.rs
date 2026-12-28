@@ -408,13 +408,8 @@ impl ISession for CressylicSession {
             warn!("generateChallenge: fp_dev is null, skipping AncGenerateChallenge");
             return Ok(());
         }
-        let challenge = self.hal.generate_challenge.map(|f| unsafe { f(self.hal.fp_dev) }).unwrap_or(0) as i64;
-        info!("generateChallenge: ret={}", challenge);
-        if challenge != 0 {
-            if let Some(cb) = clone_session_callback(&self.callback) {
-                let _ = cb.onChallengeGenerated(challenge);
-            }
-        }
+        let ret = self.hal.generate_challenge.map(|f| unsafe { f(self.hal.fp_dev) }).unwrap_or(-1);
+        info!("generateChallenge: ret={}", ret);
         Ok(())
     }
 
