@@ -1,0 +1,39 @@
+name: Disasm ANC HAL
+on:
+  workflow_dispatch:
+
+jobs:
+  disasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install binutils & capstone
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils-aarch64-linux-gnu python3-capstone
+      - name: Dump symbols, xrefs, and asm
+        run: |
+          mkdir -p out
+          SO=".tmp_anc.hal.so"
+          aarch64-linux-gnu-readelf -d -W "$SO" > out/dynamic.txt
+          aarch64-linux-gnu-readelf -s -W "$SO" > out/symbols.txt
+          aarch64-linux-gnu-objdump -d --start-address=0x27700 --stop-address=0x27860 "$SO" > out/fpm_gen_challenge.asm
+          aarch64-linux-gnu-objdump -d --start-address=0x365c0 --stop-address=0x36700 "$SO" > out/custom_enroll_err.asm
+          python3 - <<'PY' > out/xrefs.txt
+          data = open(".tmp_anc.hal.so", "rb").read()
+          for s in [
+              b"AncSetNotifyCallback",
+              b"AncGenerateChallenge",
+              b"FpmGenerateChallenge",
+              b"CustomEnrollError",
+              b"OpticalEnrollError",
+              b"[FPM] GenerateChallenge",
+              b"fail to authorize enroll token",
+          ]:
+              idx = data.find(s)
+              print(f"{s!r}: {hex(idx)}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anc-disasm
+          path: out/
