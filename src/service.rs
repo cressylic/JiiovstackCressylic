@@ -404,7 +404,20 @@ impl Interface for CressylicSession {}
 impl ISession for CressylicSession {
     fn generateChallenge(&self) -> BinderResult<()> {
         self.sync_active_callback();
-        let ch = if let Some(f) = self.hal.generate_challenge {
+        let obj_ptr = std::ptr::addr_of!(crate::hal::ANC_NOTIFY_OBJ);
+        let vt_ptr = unsafe { (*obj_ptr).vtable };
+        info!(
+            "generateChallenge: fp_dev={:p} obj={:p} vtable={:p}",
+            self.hal.fp_dev, obj_ptr, vt_ptr
+        );
+        let ch = if vt_ptr.is_null() {
+            warn!("generateChallenge: ANC_NOTIFY_OBJ.vtable is null, using fallback");
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| (d.as_nanos() as i64) & 0x7fff_ffff_ffff_ffff)
+                .unwrap_or(1)
+                .max(1)
+        } else if let Some(f) = self.hal.generate_challenge {
             unsafe { f(self.hal.fp_dev) }
         } else {
             0

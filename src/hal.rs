@@ -82,6 +82,9 @@ impl CressylicHal {
                 .map(|f| f())
                 .unwrap_or(std::ptr::null_mut());
             info!("cressylic_hal: GetFingerprintDevice (pre-init) -> {:p}", fp_dev);
+            if let Ok(mgr_sym) = anc_lib.get::<*const c_void>(b"g_fp_manager\0") {
+                info!("cressylic_hal: g_fp_manager (pre-init) -> {:p}", *mgr_sym);
+            }
             let set_active_group = *anc_lib
                 .get::<unsafe extern "C" fn(*mut c_void, i32, *const i8) -> i32>(b"AncSetActiveGroup\0")
                 .map_err(|e| format!("dlsym AncSetActiveGroup: {e}"))?;
@@ -121,6 +124,15 @@ impl CressylicHal {
             if skip_init {
                 warn!("cressylic_hal: skipping InitFingerprintDevice (persist.vendor.cressylic.fp.skip_init=1)");
             } else {
+                unsafe {
+                    let cb_ptr = std::ptr::addr_of_mut!(ANC_NOTIFY_OBJ) as *mut c_void;
+                    let vt_ptr = std::ptr::addr_of!(ANC_NOTIFY_VTABLE) as *const c_void;
+                    info!(
+                        "cressylic_hal: pre-init AncSetNotifyCallback dev={:p} obj={:p} vtable={:p}",
+                        fp_dev, cb_ptr, vt_ptr
+                    );
+                    (set_notify_cb)(fp_dev, cb_ptr);
+                }
                 let rc = (init_device)(fp_dev);
                 if rc != 0 {
                     warn!("cressylic_hal: InitFingerprintDevice returned {rc}");
