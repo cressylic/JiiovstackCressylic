@@ -39,6 +39,25 @@ jobs:
           cp sepolicy/file_contexts dist/
           cd dist && zip -r ../cressylic-udfps-x6885.zip .
 
+      - name: Disasm anc.hal.so (debug)
+        if: always()
+        run: |
+          mkdir -p out
+          SO=".tmp_anc.hal.so"
+          [ -f "$SO" ] || exit 0
+          sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-readelf -d -W "$SO" > out/dynamic.txt || true
+          aarch64-linux-gnu-objdump -d "$SO" > out/full.asm || true
+          grep -n -C 25 "2778c:" out/full.asm > out/fpm_gen_challenge.asm || true
+          grep -n -C 25 "365c0:" out/full.asm > out/custom_enroll_err.asm || true
+      - name: Upload disasm artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anc-disasm
+          path: out/
+          if-no-files-found: ignore
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
