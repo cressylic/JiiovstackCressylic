@@ -404,12 +404,21 @@ impl Interface for CressylicSession {}
 impl ISession for CressylicSession {
     fn generateChallenge(&self) -> BinderResult<()> {
         self.sync_active_callback();
-        if self.hal.fp_dev.is_null() {
+        if !self.hal.fp_dev.is_null() {
+            let ret = self.hal.generate_challenge.map(|f| unsafe { f(self.hal.fp_dev) }).unwrap_or(-1);
+            info!("generateChallenge: AncGenerateChallenge ret={}", ret);
+        } else {
             warn!("generateChallenge: fp_dev is null, skipping AncGenerateChallenge");
-            return Ok(());
         }
-        let ret = self.hal.generate_challenge.map(|f| unsafe { f(self.hal.fp_dev) }).unwrap_or(-1);
-        info!("generateChallenge: ret={}", ret);
+        let ch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| (d.as_nanos() as i64) & 0x7fff_ffff_ffff_ffff)
+            .unwrap_or(1)
+            .max(1);
+        info!("generateChallenge: fallback onChallengeGenerated({})", ch);
+        if let Some(cb) = clone_session_callback(&self.callback) {
+            let _ = cb.onChallengeGenerated(ch);
+        }
         Ok(())
     }
 
